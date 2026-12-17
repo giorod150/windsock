@@ -22,7 +22,7 @@ class Learner:
     """A weight vector over the forecasters.
 
     weights() is read each day before update() sees that day's losses, so day t's weights only
-    depend on losses through t-1.
+    depend on losses through t-1. State lives in plain attributes so it round-trips through JSON.
     """
 
     def weights(self) -> np.ndarray:
@@ -30,6 +30,17 @@ class Learner:
 
     def update(self, losses: np.ndarray) -> None:
         raise NotImplementedError
+
+    def state(self) -> dict:
+        return {k: v.tolist() if isinstance(v, np.ndarray) else v for k, v in vars(self).items()}
+
+    @classmethod
+    def from_state(cls, state: dict) -> "Learner":
+        learner = cls.__new__(cls)
+        learner.__dict__.update(
+            {k: np.array(v) if isinstance(v, list) else v for k, v in state.items()}
+        )
+        return learner
 
 
 class Hedge(Learner):
@@ -124,3 +135,11 @@ LEARNERS = {
 
 def make_learners(n: int) -> dict[str, Learner]:
     return {name: cls(n) for name, cls in LEARNERS.items()}
+
+
+def save_learners(learners: dict[str, Learner]) -> dict:
+    return {name: learner.state() for name, learner in learners.items()}
+
+
+def load_learners(states: dict) -> dict[str, Learner]:
+    return {name: LEARNERS[name].from_state(state) for name, state in states.items()}
