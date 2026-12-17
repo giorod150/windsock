@@ -25,8 +25,6 @@ NAMES = {
     "uniform": "Uniform average",
 }
 RECENT_DAYS = 504  # ~2 years of trading days, for the forecast and weight charts
-# annualized %. Bigger moves are drawn at the cap so the forecast line stays readable.
-VOL_CAP = 80
 
 
 def handler(event, context):
@@ -48,10 +46,6 @@ def handler(event, context):
     }
 
 
-def qlike(r2, h):
-    return math.log(h) + r2 / h
-
-
 def mean(values):
     return sum(values) / len(values) if values else None
 
@@ -60,29 +54,45 @@ def regret_series(days):
     """Each learner's cumulative QLIKE minus the best forecaster's so far, day by day."""
     cum = {m: 0.0 for m in FORECASTERS + LEARNERS}
     out = {m: [] for m in LEARNERS}
-    for i, ret in enumerate(days["ret"]):
+    for i in range(len(days["date"])):
         for m in cum:
-            cum[m] += qlike(ret * ret, days["forecast"][m][i])
+            cum[m] += days["qlike"][m][i]
         best = min(cum[f] for f in FORECASTERS)
         for m in LEARNERS:
             out[m].append(round(cum[m] - best, 3))
     return out
 
 
-def performance_rows(days):
-    # "live" includes the backfilled days
+def month_ends(dates):
+    """Indexes of the last day of each finished month.
+
+    A month counts as finished once a day from the next month is in the summary.
+    """
+    return [i for i in range(len(dates) - 1) if dates[i][:7] != dates[i + 1][:7]]
+
+
+def monthly_loss(days, ends):
+    """Each learner's mean QLIKE over the scored days of each finished month."""
+    starts = [0] + [i + 1 for i in ends[:-1]]
+    return {
+        m: [round(mean(days["qlike"][m][a : b + 1]), 3) for a, b in zip(starts, ends)]
+        for m in LEARNERS
+    }
+
+
+def performance_rows(days, through):
+    """Average losses over the backtest and over the live days before index `through`."""
     periods = {
         "backtest": [i for i, p in enumerate(days["phase"]) if p == "backtest"],
-        "live": [i for i, p in enumerate(days["phase"]) if p != "backtest"],
+        # "live" includes the backfilled days
+        "live": [i for i, p in enumerate(days["phase"][:through]) if p != "backtest"],
     }
     rows = []
     for m in FORECASTERS + LEARNERS:
         row = {"model": NAMES[m]}
         for period, idx in periods.items():
-            r2 = [days["ret"][i] ** 2 for i in idx]
-            h = [days["forecast"][m][i] for i in idx]
-            row[f"{period}_qlike"] = mean([qlike(a, b) for a, b in zip(r2, h)])
-            row[f"{period}_mse"] = mean([(a - b) ** 2 for a, b in zip(r2, h)])
+            row[f"{period}_qlike"] = mean([days["qlike"][m][i] for i in idx])
+            row[f"{period}_mse"] = mean([days["mse"][m][i] for i in idx])
         rows.append(row)
     return rows, {k: len(v) for k, v in periods.items()}
 
@@ -100,18 +110,25 @@ def render(summary: dict | None) -> str:
     latest = summary["latest"]
     recent = slice(-RECENT_DAYS, None)
     annual = math.sqrt(252)
-    rows, counts = performance_rows(days)
-    backfilled = sum(p == "backfill" for p in days["phase"])
-    capped = sum(abs(r) * annual > VOL_CAP for r in days["ret"][recent])
+    # Losses go out once a month, as whole-month figures: the charts get one point per finished
+    # month and the live averages stop at the last month end. Daily points would give away the
+    # daily moves, and so would a trailing window, since month totals minus the window leave
+    # the days it skips.
+    ends = month_ends(days["date"])
+    through = ends[-1] + 1 if ends else 0
+    rows, counts = performance_rows(days, through)
+    backfilled = days["phase"][:through].count("backfill")
+
+    def vol(model):
+        return [round(math.sqrt(h) * annual, 2) for h in days["forecast"][model][recent]]
 
     payload = {
-        "dates": days["date"],
         "liveSince": summary["live_since"],
-        "regret": regret_series(days),
+        "monthEnds": [days["date"][i] for i in ends],
+        "regret": {m: [s[i] for i in ends] for m, s in regret_series(days).items()},
+        "monthly": monthly_loss(days, ends),
         "recentDates": days["date"][recent],
-        "realized": [round(min(abs(r) * annual, VOL_CAP), 2) for r in days["ret"][recent]],
-        "volCap": VOL_CAP,
-        "hedgeVol": [round(math.sqrt(h) * annual, 2) for h in days["forecast"]["hedge"][recent]],
+        "vol": {name: vol(name) for name in ("hedge", "fixed_share")},
         "weights": {
             name: {f: days["weights"][name][f][recent] for f in FORECASTERS}
             for name in ("hedge", "fixed_share")
@@ -137,6 +154,14 @@ def render(summary: dict | None) -> str:
         f"<td>{fmt(r['live_qlike'], 4)}</td><td>{fmt(r['live_mse'], 2)}</td></tr>"
         for r in rows
     )
+    if counts["live"]:
+        n = counts["live"]
+        live_note = f"Live: {n:,} {'day' if n == 1 else 'days'} through {days['date'][through - 1]}"
+        if backfilled:
+            live_note += f", {backfilled} of them caught up after a missed run"
+        live_note += ". The live columns are updated after each month end."
+    else:
+        live_note = "Live averages start after the first month end since go-live."
     hedge_vol = math.sqrt(latest["forecasts"]["hedge"])
     head = summary["head"]
     body = f"""
@@ -167,17 +192,26 @@ the close is published.</p>
 </section>
 
 <section>
-  <h2>Hedge forecast vs realized moves, last two years</h2>
-  <p class="note">Each gray dot is one day's absolute return, annualized with √252. The line is
-  Hedge's forecast for that day, made from data through the previous close.{f" {capped} larger moves are drawn at {VOL_CAP}%." if capped else ""}</p>
-  <div class="chart"><canvas id="vol" aria-label="Hedge forecast volatility and realized absolute returns"></canvas></div>
+  <h2>Hedge and Fixed-Share forecasts, last two years</h2>
+  <p class="note">Each point is the volatility forecast for that day, annualized with √252 and made
+  from data through the previous close.</p>
+  <div class="chart"><canvas id="vol" aria-label="Hedge and Fixed-Share volatility forecasts"></canvas></div>
 </section>
 
 <section>
-  <h2>Cumulative QLIKE regret against the best single forecaster to date</h2>
-  <p class="note">Below zero means the method has beaten every single forecaster so far. The dashed
-  line marks go-live. Days before it are the walk-forward backtest.</p>
-  <div class="chart tall"><canvas id="regret" aria-label="Cumulative regret of each learner"></canvas></div>
+  <h2>Cumulative QLIKE against the best single forecaster, at each month end</h2>
+  <p class="note">Each method's cumulative QLIKE minus the lowest cumulative QLIKE of any single
+  forecaster so far. Below zero means the method has beaten every single forecaster. There is one
+  point per month, on its last trading day, added once the month is over. The dashed line marks
+  go-live. Points before it are the walk-forward backtest.</p>
+  <div class="chart tall"><canvas id="regret" aria-label="Cumulative QLIKE of each learner against the best forecaster, monthly"></canvas></div>
+</section>
+
+<section>
+  <h2>Average QLIKE by month</h2>
+  <p class="note">Each method's mean QLIKE over the trading days of each month, added once the
+  month is over. Lower is better.</p>
+  <div class="chart"><canvas id="monthly" aria-label="Average QLIKE of each learner by month"></canvas></div>
 </section>
 
 <section class="pair">
@@ -188,8 +222,7 @@ the close is published.</p>
 <section>
   <h2>Average loss</h2>
   <p class="note">QLIKE = log h + r²/h and MSE = (r² - h)², with r the daily return in percent and h
-  the variance forecast. Lower is better. Backtest: {counts["backtest"]:,} days. Since go-live:
-  {counts["live"]:,} days{f", {backfilled} of them caught up after a missed run" if backfilled else ""}.</p>
+  the variance forecast. Lower is better. Backtest: {counts["backtest"]:,} days. {live_note}</p>
   <div class="scroll"><table>
     <thead><tr><th>Model</th><th>Backtest QLIKE</th><th>Backtest MSE</th><th>Live QLIKE</th><th>Live MSE</th></tr></thead>
     <tbody>{perf_rows}</tbody>
@@ -220,7 +253,7 @@ PAGE = """<!doctype html>
 :root {
   color-scheme: light;
   --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
-  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10); --points: #b5b5b5;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
   --ewma: #257de0; --garch: #f47230; --rolling21: #00b894; --vix: #f2a600;
   --hedge: #ee7fac; --fixed_share: #008a17; --ftl: #6a4ce2; --random: #ec4647; --uniform: #8c8c8c;
 }
@@ -228,7 +261,7 @@ PAGE = """<!doctype html>
   :root:not([data-theme="light"]) {
     color-scheme: dark;
     --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
-    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10); --points: #5c5c5c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
     --ewma: #338ced; --garch: #e76624; --rolling21: #00a888; --vix: #d28e05;
     --hedge: #e24d8b; --fixed_share: #0aac23; --ftl: #9887ef; --random: #eb6263; --uniform: #7a7a7a;
   }
@@ -236,7 +269,7 @@ PAGE = """<!doctype html>
 :root[data-theme="dark"] {
   color-scheme: dark;
   --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
-  --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10); --points: #5c5c5c;
+  --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
   --ewma: #338ced; --garch: #e76624; --rolling21: #00a888; --vix: #d28e05;
   --hedge: #e24d8b; --fixed_share: #0aac23; --ftl: #9887ef; --random: #eb6263; --uniform: #7a7a7a;
 }
@@ -307,9 +340,13 @@ const hover = { mode: 'index', intersect: false };
 const goLive = {
   id: 'goLive',
   afterDatasetsDraw(chart) {
-    const i = chart.data.labels.indexOf(DATA.liveSince);
-    if (i < 0) return;  // not on this chart yet: outside the window, or not scored yet
-    const x = chart.scales.x.getPixelForValue(i);
+    const labels = chart.data.labels;
+    const i = labels.findIndex(d => d >= DATA.liveSince);
+    if (i < 0) return;  // not scored yet, or on the monthly charts its month isn't over
+    // on the monthly charts go-live usually falls between two points
+    const at = labels[i] === DATA.liveSince ? i : i - 0.5;
+    if (at < 0) return;  // before this chart's window
+    const x = chart.scales.x.getPixelForValue(at);
     const { top, bottom } = chart.chartArea;
     const ctx = chart.ctx;
     ctx.save();
@@ -335,22 +372,14 @@ const line = (label, data, color, width = 2) => ({
 });
 
 new Chart(document.getElementById('vol'), {
+  type: 'line',
   data: {
     labels: DATA.recentDates,
-    datasets: [
-      {
-        type: 'scatter', label: 'annualized |return|', data: DATA.realized,
-        backgroundColor: css('--points'), pointRadius: 2, pointHoverRadius: 4, order: 2,
-      },
-      { type: 'line', ...line('Hedge forecast', DATA.hedgeVol, css('--hedge')), order: 1 },
-    ],
+    datasets: ['hedge', 'fixed_share'].map(m => line(DATA.names[m], DATA.vol[m], css('--' + m))),
   },
   options: {
     maintainAspectRatio: false, interaction: hover, plugins: { legend },
-    scales: {
-      x: { type: 'category', ...xAxis },
-      y: yAxis('annualized volatility, %', { min: 0, max: DATA.volCap }),
-    },
+    scales: { x: xAxis, y: yAxis('annualized volatility, %', { min: 0 }) },
   },
   plugins: [goLive],
 });
@@ -358,12 +387,25 @@ new Chart(document.getElementById('vol'), {
 new Chart(document.getElementById('regret'), {
   type: 'line',
   data: {
-    labels: DATA.dates,
+    labels: DATA.monthEnds,
     datasets: DATA.learners.map(m => line(DATA.names[m], DATA.regret[m], css('--' + m))),
   },
   options: {
     maintainAspectRatio: false, interaction: hover, plugins: { legend },
-    scales: { x: xAxis, y: yAxis('cumulative QLIKE regret') },
+    scales: { x: xAxis, y: yAxis('cumulative QLIKE, minus best forecaster') },
+  },
+  plugins: [goLive],
+});
+
+new Chart(document.getElementById('monthly'), {
+  type: 'line',
+  data: {
+    labels: DATA.monthEnds,
+    datasets: DATA.learners.map(m => line(DATA.names[m], DATA.monthly[m], css('--' + m))),
+  },
+  options: {
+    maintainAspectRatio: false, interaction: hover, plugins: { legend },
+    scales: { x: xAxis, y: yAxis('mean QLIKE') },
   },
   plugins: [goLive],
 });

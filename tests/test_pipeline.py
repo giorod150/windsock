@@ -72,6 +72,82 @@ def test_summary_matches_log_and_renders(market, live):
     assert rs[-1]["target"] in page and "</script>" in page
 
 
+def page_data(page):
+    return json.loads(page.split("const DATA = ")[1].split(";</script>")[0])
+
+
+def first_days(summary, n):
+    """The summary as it stood after its first n scored days."""
+
+    def cut(x):
+        return x[:n] if isinstance(x, list) else {k: cut(v) for k, v in x.items()}
+
+    return dict(summary, days=cut(summary["days"]))
+
+
+def test_public_page_shows_only_month_end_losses(live):
+    # the private summary holds per-day losses (never returns), the page only month-end figures
+    summary = json.loads(live.get(pipeline.SUMMARY_KEY))
+    days = summary["days"]
+    assert set(days) == {"date", "phase", "forecast", "qlike", "mse", "weights"}
+    assert set(summary["latest"]) == {"as_of", "target", "issued_at", "forecasts", "weights"}
+    q = days["qlike"]["hedge"]
+    assert q[-1] == round(records(live)[-1]["scored"]["qlike"]["hedge"], 6)
+    page = dashboard.render(summary)
+    data = page_data(page)
+    assert set(data) == {
+        "liveSince",
+        "monthEnds",
+        "regret",
+        "monthly",
+        "recentDates",
+        "vol",
+        "weights",
+        "names",
+        "forecasters",
+        "learners",
+    }
+    # the data stops partway through December, so November is the last month shown
+    assert data["monthEnds"] == ["2020-10-30", "2020-11-30"]
+    nov = days["date"].index("2020-11-30")
+    daily = dashboard.regret_series(days)["hedge"]
+    assert data["regret"]["hedge"] == [daily[days["date"].index(d)] for d in data["monthEnds"]]
+    month = [[x for d, x in zip(days["date"], q) if d[:7] == end[:7]] for end in data["monthEnds"]]
+    assert data["monthly"]["hedge"] == [round(sum(v) / len(v), 3) for v in month]
+    n_live = sum(p != "backtest" for p in days["phase"][: nov + 1])
+    assert f"Live: {n_live:,} days through 2020-11-30." in page
+
+    # December's losses stay off the page until the month is over
+    def losses(page):
+        data = page_data(page)
+        table = page.split("<h2>Average loss</h2>")[1].split("</table>")[0]
+        return data["monthEnds"], data["regret"], data["monthly"], table
+
+    assert losses(dashboard.render(first_days(summary, nov + 2))) == losses(page)
+    before_december = page_data(dashboard.render(first_days(summary, nov + 1)))
+    assert before_december["monthEnds"][-1] == "2020-10-30"
+
+    # Every loss figure is built from month totals, so swapping two days' losses within a month
+    # leaves the page as it was. Both days are live, since the live table only covers live days.
+    last = days["date"].index(data["monthEnds"][-1])
+    first = next(
+        i
+        for i, d in enumerate(days["date"])
+        if d[:7] == days["date"][last][:7] and days["phase"][i] == days["phase"][last]
+    )
+    assert days["phase"][last] == "live" and first < last
+    swapped = json.loads(json.dumps(summary))
+    for loss in ("qlike", "mse"):
+        for v in swapped["days"][loss].values():
+            v[first], v[last] = v[last], v[first]
+    assert losses(dashboard.render(swapped)) == losses(page)
+
+    # backfilled days are counted over the same window
+    days["phase"][nov] = days["phase"][nov + 3] = "backfill"
+    note = f"Live: {n_live:,} days through 2020-11-30, 1 of them caught up after a missed run."
+    assert note in dashboard.render(summary)
+
+
 def test_summary_recovers_from_lost_write(market, tmp_path):
     store = ledger.LocalStore(tmp_path)
     pipeline.genesis(store, market.iloc[:230], NOW, warmup=WARMUP)

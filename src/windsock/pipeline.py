@@ -102,9 +102,9 @@ def sync_summary(store, now: dt.datetime) -> None:
         add_day(
             summary,
             pd.Timestamp(cur["scored"]["date"]),
-            cur["scored"]["ret"],
             prev["forecasts"],
             prev["weights"],
+            cur["scored"],
             phase,
         )
         finish_summary(summary, cur, key, ledger.sha256(raw), now)
@@ -118,13 +118,13 @@ def genesis(store, data: pd.DataFrame, now: dt.datetime, warmup: int = WARMUP) -
     summary = {
         "live_since": None,
         "records": 0,
-        "days": {"date": [], "phase": [], "ret": [], "forecast": {}, "weights": {}},
+        "days": {"date": [], "phase": [], "forecast": {}, "qlike": {}, "mse": {}, "weights": {}},
     }
     for day in rp.forecasts.index:
+        forecasts = rp.forecasts.loc[day].to_dict()
         weights = {name: rp.weights[name].loc[day].to_dict() for name in CHARTED_WEIGHTS}
-        add_day(
-            summary, day, float(rp.ret[day]), rp.forecasts.loc[day].to_dict(), weights, "backtest"
-        )
+        scored = score(forecasts, day, float(rp.ret[day]))
+        add_day(summary, day, forecasts, weights, scored, "backtest")
     record = make_record(data, rp.learners, None, False, now)
     key, sha = ledger.append(store, record)
     summary["live_since"] = record["target"]
@@ -134,15 +134,20 @@ def genesis(store, data: pd.DataFrame, now: dt.datetime, warmup: int = WARMUP) -
 
 
 def add_day(
-    summary: dict, day: pd.Timestamp, ret: float, forecasts: dict, weights: dict, phase: str
+    summary: dict, day: pd.Timestamp, forecasts: dict, weights: dict, scored: dict, phase: str
 ) -> None:
-    """Append one scored day (columnar, rounded) to the dashboard summary."""
+    """Append one scored day (columnar, rounded) to the dashboard summary.
+
+    The summary has no returns, but a day's forecast and loss give the size of that day's move,
+    so it stays private like the log. The page only shows the losses at month ends.
+    """
     days = summary["days"]
     days["date"].append(day.date().isoformat())
     days["phase"].append(phase)
-    days["ret"].append(round(ret, 6))
     for model, h in forecasts.items():
         days["forecast"].setdefault(model, []).append(round(h, 6))
+        days["qlike"].setdefault(model, []).append(round(scored["qlike"][model], 6))
+        days["mse"].setdefault(model, []).append(round(scored["mse"][model], 6))
     for name in CHARTED_WEIGHTS:
         for forecaster in FORECASTERS:
             days["weights"].setdefault(name, {}).setdefault(forecaster, []).append(
