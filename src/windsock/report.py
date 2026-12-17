@@ -291,6 +291,10 @@ def main():
         frame.columns = headers
         tables[key] = markdown_table(frame, "Model")
     headline = markdown_table(headline_table(q, m, q_all), "Model")
+    # every cell of the two difference tables is an interval; bold ones exclude zero
+    intervals = 2 * len(LEARNER_ORDER) * len(masks)
+    excluding = (tables["qd"].count("**") + tables["md"].count("**")) // 2
+    found = {0: "none do", 1: "one does"}.get(excluding, f"{excluding} do")
 
     start, end = rp.forecasts.index[0], rp.forecasts.index[-1]
     best_q = best_fixed_name(q)
@@ -325,22 +329,33 @@ through the previous trading day only, same as the live pipeline.
 
 {headline}
 
-## Mean QLIKE by VIX regime
+The summary uses all days and is the main comparison.
+
+## Regime comparisons
+
+These tables split the same days into three regimes by the VIX close each forecast used:
+calm, elevated (20-30) and high. They are side-by-side comparisons and none of them is the
+headline. The two difference tables hold {intervals} intervals (five methods, all days plus
+three regimes, two losses). Even if no method differed from the benchmark, about
+{0.05 * intervals:.0f} would exclude zero by chance at the 95% level. Here {found}. A lone bold
+cell in one regime is weak evidence on its own.
+
+### Mean QLIKE by VIX regime
 
 {tables["q"]}
 
-## Mean MSE by VIX regime (percent⁴)
+### Mean MSE by VIX regime (percent⁴)
 
 {tables["m"]}
 
-## QLIKE difference vs best fixed forecaster in hindsight
+### QLIKE difference vs best fixed forecaster in hindsight
 
 Mean of (method loss - best fixed loss) with a 95% CI. Negative means the method beat
 the best single forecaster picked with hindsight.
 
 {tables["qd"]}
 
-## MSE difference vs best fixed forecaster in hindsight
+### MSE difference vs best fixed forecaster in hindsight
 
 {tables["md"]}
 

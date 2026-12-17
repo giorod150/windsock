@@ -38,7 +38,18 @@ through the previous trading day only, same as the live pipeline.
 | Random switching | 0.9990 | 25.69 | +0.0253 [-0.0337, +0.0781] |
 | Uniform average | 0.9540 | 27.51 | -0.0196 [-0.0487, +0.0054] |
 
-## Mean QLIKE by VIX regime
+The summary uses all days and is the main comparison.
+
+## Regime comparisons
+
+These tables split the same days into three regimes by the VIX close each forecast used:
+calm, elevated (20-30) and high. They are side-by-side comparisons and none of them is the
+headline. The two difference tables hold 40 intervals (five methods, all days plus
+three regimes, two losses). Even if no method differed from the benchmark, about
+2 would exclude zero by chance at the 95% level. Here none do. A lone bold
+cell in one regime is weak evidence on its own.
+
+### Mean QLIKE by VIX regime
 
 | Model | All<br>n = 2,259 | Calm (VIX < 20)<br>n = 1,459 | Elevated (20-30)<br>n = 645 | High (VIX 30+)<br>n = 155 |
 |---|---:|---:|---:|---:|
@@ -53,7 +64,7 @@ through the previous trading day only, same as the live pipeline.
 | Uniform average | 0.9540 | 0.5016 | 1.5028 | 2.9286 |
 | Best fixed (hindsight) | 0.9736 | 0.5192 | 1.5457 | 2.8704 |
 
-## Mean MSE by VIX regime (percent⁴)
+### Mean MSE by VIX regime (percent⁴)
 
 | Model | All<br>n = 2,259 | Calm (VIX < 20)<br>n = 1,459 | Elevated (20-30)<br>n = 645 | High (VIX 30+)<br>n = 155 |
 |---|---:|---:|---:|---:|
@@ -68,7 +79,7 @@ through the previous trading day only, same as the live pipeline.
 | Uniform average | 27.51 | 1.50 | 12.92 | 333.01 |
 | Best fixed (hindsight) | 25.64 | 1.51 | 13.30 | 304.11 |
 
-## QLIKE difference vs best fixed forecaster in hindsight
+### QLIKE difference vs best fixed forecaster in hindsight
 
 Mean of (method loss - best fixed loss) with a 95% CI. Negative means the method beat
 the best single forecaster picked with hindsight.
@@ -81,7 +92,7 @@ the best single forecaster picked with hindsight.
 | Random switching | +0.0253 [-0.0337, +0.0781] | +0.0138 [-0.0709, +0.0871] | +0.0452 [-0.0163, +0.1164] | +0.0513 [-0.0565, +0.1877] |
 | Uniform average | -0.0196 [-0.0487, +0.0054] | -0.0176 [-0.0525, +0.0116] | -0.0428 [-0.0954, +0.0043] | +0.0581 [-0.0599, +0.1960] |
 
-## MSE difference vs best fixed forecaster in hindsight
+### MSE difference vs best fixed forecaster in hindsight
 
 | Model | All<br>n = 2,259 | Calm (VIX < 20)<br>n = 1,459 | Elevated (20-30)<br>n = 645 | High (VIX 30+)<br>n = 155 |
 |---|---:|---:|---:|---:|
