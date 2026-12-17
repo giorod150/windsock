@@ -111,3 +111,16 @@ class RandomSwitch(Learner):
         rng = np.random.default_rng([self.seed, self.step])
         if rng.random() < self.p:
             self.current = int(rng.integers(self.n))
+
+
+LEARNERS = {
+    "hedge": Hedge,
+    "fixed_share": FixedShare,
+    "uniform": Uniform,
+    "ftl": FollowTheLeader,
+    "random": RandomSwitch,
+}
+
+
+def make_learners(n: int) -> dict[str, Learner]:
+    return {name: cls(n) for name, cls in LEARNERS.items()}
