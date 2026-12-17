@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from windsock import ledger, pipeline
+from windsock import dashboard, ledger, pipeline
 from windsock.walkforward import replay
 
 WARMUP = 200
@@ -55,6 +55,40 @@ def test_catch_up_marks_backfill(market, tmp_path):
     pipeline.genesis(store, market.iloc[:230], NOW, warmup=WARMUP)
     keys = pipeline.run(store, market.iloc[:233], NOW)
     assert [json.loads(store.get(k))["backfill"] for k in keys] == [True, True, False]
+    summary = json.loads(store.get(pipeline.SUMMARY_KEY))
+    assert summary["days"]["phase"][-3:] == ["live", "backfill", "backfill"]
+
+
+def test_summary_matches_log_and_renders(market, live):
+    summary = json.loads(live.get(pipeline.SUMMARY_KEY))
+    rs = records(live)
+    assert summary["records"] == len(rs)
+    assert summary["head"]["sha256"] == ledger.verify(live)[1]
+    assert summary["latest"]["forecasts"] == rs[-1]["forecasts"]
+    assert len(summary["days"]["date"]) == len(market) - WARMUP
+    assert summary["days"]["phase"].count("backtest") == 230 - WARMUP
+    page = dashboard.render(summary)
+    assert f"<title>{dashboard.TITLE}</title>" in page
+    assert rs[-1]["target"] in page and "</script>" in page
+
+
+def test_summary_recovers_from_lost_write(market, tmp_path):
+    store = ledger.LocalStore(tmp_path)
+    pipeline.genesis(store, market.iloc[:230], NOW, warmup=WARMUP)
+    pipeline.run(store, market.iloc[:232], NOW)
+    stale = store.get(pipeline.SUMMARY_KEY)
+    pipeline.run(store, market.iloc[:234], NOW)
+    # pretend the last summary write never landed
+    store.put(pipeline.SUMMARY_KEY, stale, overwrite=True)
+    pipeline.run(store, market.iloc[:235], NOW)
+    summary = json.loads(store.get(pipeline.SUMMARY_KEY))
+    assert summary["days"]["date"][-5:] == [d.date().isoformat() for d in market.index[230:235]]
+    assert summary["records"] == len(records(store)) == 6
+    assert summary["head"]["sha256"] == ledger.verify(store)[1]
+
+
+def test_empty_dashboard():
+    assert "No forecasts yet" in dashboard.render(None)
 
 
 def test_data_age_in_ny_business_days():

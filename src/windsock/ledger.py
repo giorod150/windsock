@@ -34,11 +34,11 @@ class LocalStore:
     def get(self, key: str) -> bytes:
         return (self.root / key).read_bytes()
 
-    def put(self, key: str, data: bytes) -> None:
+    def put(self, key: str, data: bytes, overwrite: bool = False) -> None:
         path = self.root / key
         path.parent.mkdir(parents=True, exist_ok=True)
         # "xb" raises FileExistsError if the file is there, like S3Store.put
-        with open(path, "xb") as f:
+        with open(path, "wb" if overwrite else "xb") as f:
             f.write(data)
 
 
@@ -56,17 +56,15 @@ class S3Store:
     def get(self, key: str) -> bytes:
         return self.s3.get_object(Bucket=self.bucket, Key=key)["Body"].read()
 
-    def put(self, key: str, data: bytes) -> None:
+    def put(self, key: str, data: bytes, overwrite: bool = False) -> None:
         from botocore.exceptions import ClientError
 
-        # If-None-Match: * makes S3 refuse to replace an existing key.
+        # If-None-Match: * makes S3 refuse to replace an existing key. The bucket policy in
+        # template.yaml also denies unconditional writes and any deletes under log/.
+        condition = {} if overwrite else {"IfNoneMatch": "*"}
         try:
             self.s3.put_object(
-                Bucket=self.bucket,
-                Key=key,
-                Body=data,
-                ContentType="application/json",
-                IfNoneMatch="*",
+                Bucket=self.bucket, Key=key, Body=data, ContentType="application/json", **condition
             )
         except ClientError as err:
             code = err.response["Error"]["Code"]

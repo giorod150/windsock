@@ -1,0 +1,17 @@
+# sam build && sam deploy --parameter-overrides AlertEmail=you@example.com
+# The alert email is passed at deploy time so it never lands in the repo.
+version = 0.1
+
+[default.global.parameters]
+stack_name = "windsock"
+region = "us-east-1"
+
+[default.build.parameters]
+cached = true
+
+[default.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+resolve_s3 = true
+resolve_image_repos = true
+s3_prefix = "windsock"

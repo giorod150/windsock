@@ -1,0 +1,192 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: windsock - live S&P 500 volatility forecasting with online model selection
+
+Parameters:
+  AlertEmail:
+    Type: String
+    AllowedPattern: ".+@.+"
+    Description: Email for the failure and stale-data alarms. Confirm the SNS subscription after the first deploy.
+  FredKeyParameter:
+    Type: String
+    Default: /windsock/fred-api-key
+    AllowedPattern: "^/.+"
+    Description: SSM SecureString parameter with the FRED API key. Create it before deploying.
+
+Resources:
+  DataBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub windsock-${AWS::AccountId}-${AWS::Region}
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-dashboard-summaries  # summary.json is rewritten daily, log/ is left alone
+            Status: Enabled
+            Prefix: dashboard/
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+
+  DataBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DataBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: LogRecordsAreWriteOnce  # every write under log/ must carry If-None-Match
+            Effect: Deny
+            Principal: "*"
+            Action: s3:PutObject
+            Resource: !Sub ${DataBucket.Arn}/log/*
+            Condition:
+              "Null":
+                s3:if-none-match: "true"
+          - Sid: LogRecordsAreNeverDeleted
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - s3:DeleteObject
+              - s3:DeleteObjectVersion
+            Resource: !Sub ${DataBucket.Arn}/log/*
+          - Sid: TlsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt DataBucket.Arn
+              - !Sub ${DataBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  UpdateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: windsock-update
+      Description: Scores the last forecast and issues the next trading day's
+      PackageType: Image
+      Architectures: [x86_64]
+      MemorySize: 2048
+      Timeout: 900  # the first run replays ~9 years of daily GARCH refits
+      Environment:
+        Variables:
+          BUCKET: !Ref DataBucket
+          FRED_KEY_PARAM: !Ref FredKeyParameter
+      Policies:
+        - Statement:
+            - Effect: Allow  # get and put only, no delete
+              Action: [s3:GetObject, s3:PutObject]
+              Resource: !Sub ${DataBucket.Arn}/*
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !GetAtt DataBucket.Arn
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${FredKeyParameter}
+      Events:
+        Weekdays:
+          Type: ScheduleV2
+          Properties:
+            Name: windsock-weekday-update
+            Description: Weekdays 08:30 New York time, an hour before the open
+            ScheduleExpression: cron(30 8 ? * MON-FRI *)
+            ScheduleExpressionTimezone: America/New_York
+            RetryPolicy:
+              MaximumRetryAttempts: 2
+    Metadata:
+      DockerContext: .
+      Dockerfile: Dockerfile
+      DockerTag: python3.12
+
+  DashboardFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: windsock-dashboard
+      Description: Live Volatility Forecasting with Online Model Selection dashboard
+      Runtime: python3.12
+      Handler: windsock.dashboard.handler
+      CodeUri: src/
+      Architectures: [arm64]
+      MemorySize: 256
+      Timeout: 10
+      Environment:
+        Variables:
+          BUCKET: !Ref DataBucket
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub ${DataBucket.Arn}/dashboard/*
+            - Effect: Allow  # lets a missing summary come back as 404 rather than 403
+              Action: s3:ListBucket
+              Resource: !GetAtt DataBucket.Arn
+      FunctionUrlConfig:
+        AuthType: NONE  # SAM adds the public permissions: InvokeFunctionUrl, and InvokeFunction via the URL only
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: windsock-alerts
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+
+  UpdateFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: windsock-update-failed
+      AlarmDescription: >-
+        windsock-update raised an error, e.g. it couldn't reach FRED, SSM or S3, or the FRED
+        data was more than 3 business days old.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref UpdateFunction
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  UpdateNotRunningAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: windsock-update-not-running
+      AlarmDescription: windsock-update has not run for 4 days in a row, so no new forecasts are being issued.
+      Namespace: AWS/Lambda
+      MetricName: Invocations
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref UpdateFunction
+      Statistic: Sum
+      Period: 86400
+      EvaluationPeriods: 4  # a weekend is 2 quiet days, so 4 in a row means weekdays were missed
+      DatapointsToAlarm: 4
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+Outputs:
+  DashboardUrl:
+    Description: Public dashboard URL
+    Value: !GetAtt DashboardFunctionUrl.FunctionUrl
+  BucketName:
+    Description: Bucket holding the forecast log (log/) and dashboard data (dashboard/)
+    Value: !Ref DataBucket
+  UpdateFunctionName:
+    Value: !Ref UpdateFunction

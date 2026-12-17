@@ -19,8 +19,10 @@ from .learners import load_learners, save_learners
 from .losses import mse, qlike
 from .walkforward import WARMUP, history_before, issue, learn, replay
 
-MAX_DATA_AGE = 3  # business days. Staler data fails the run
+SUMMARY_KEY = "dashboard/summary.json"
+MAX_DATA_AGE = 3  # business days. Staler data fails the run so the CloudWatch alarm fires
 NEW_YORK = ZoneInfo("America/New_York")
+CHARTED_WEIGHTS = ("hedge", "fixed_share")
 
 
 def make_record(
@@ -76,14 +78,85 @@ def run(store, data: pd.DataFrame, now: dt.datetime) -> list[str]:
             now,
         )
         keys.append(ledger.append(store, record)[0])
+    sync_summary(store, now)
     return keys
 
 
+def sync_summary(store, now: dt.datetime) -> None:
+    """Bring dashboard/summary.json up to the log's head.
+
+    The log is the source of truth, so this also repairs a summary left behind by a run that
+    died between its two writes.
+    """
+    summary = json.loads(store.get(SUMMARY_KEY))
+    keys = store.keys(ledger.PREFIX)
+    # the summary's head, then anything newer
+    pending = keys[keys.index(summary["head"]["key"]) :]
+    if len(pending) < 2:
+        return
+    prev = json.loads(store.get(pending[0]))
+    for key in pending[1:]:
+        raw = store.get(key)
+        cur = json.loads(raw)
+        phase = "backfill" if prev["backfill"] else "live"
+        add_day(
+            summary,
+            pd.Timestamp(cur["scored"]["date"]),
+            cur["scored"]["ret"],
+            prev["forecasts"],
+            prev["weights"],
+            phase,
+        )
+        finish_summary(summary, cur, key, ledger.sha256(raw), now)
+        prev = cur
+    store.put(SUMMARY_KEY, json.dumps(summary).encode(), overwrite=True)
+
+
 def genesis(store, data: pd.DataFrame, now: dt.datetime, warmup: int = WARMUP) -> str:
-    """Replay the full history, then write the first record."""
+    """Replay the full history, then write the first record and the dashboard summary."""
     rp = replay(data, warmup)
+    summary = {
+        "live_since": None,
+        "records": 0,
+        "days": {"date": [], "phase": [], "ret": [], "forecast": {}, "weights": {}},
+    }
+    for day in rp.forecasts.index:
+        weights = {name: rp.weights[name].loc[day].to_dict() for name in CHARTED_WEIGHTS}
+        add_day(
+            summary, day, float(rp.ret[day]), rp.forecasts.loc[day].to_dict(), weights, "backtest"
+        )
     record = make_record(data, rp.learners, None, False, now)
-    return ledger.append(store, record)[0]
+    key, sha = ledger.append(store, record)
+    summary["live_since"] = record["target"]
+    finish_summary(summary, record, key, sha, now)
+    store.put(SUMMARY_KEY, json.dumps(summary).encode(), overwrite=True)
+    return key
+
+
+def add_day(
+    summary: dict, day: pd.Timestamp, ret: float, forecasts: dict, weights: dict, phase: str
+) -> None:
+    """Append one scored day (columnar, rounded) to the dashboard summary."""
+    days = summary["days"]
+    days["date"].append(day.date().isoformat())
+    days["phase"].append(phase)
+    days["ret"].append(round(ret, 6))
+    for model, h in forecasts.items():
+        days["forecast"].setdefault(model, []).append(round(h, 6))
+    for name in CHARTED_WEIGHTS:
+        for forecaster in FORECASTERS:
+            days["weights"].setdefault(name, {}).setdefault(forecaster, []).append(
+                round(weights[name][forecaster], 4)
+            )
+
+
+def finish_summary(summary: dict, record: dict, key: str, sha: str, now: dt.datetime) -> None:
+    summary["records"] += 1
+    summary["head"] = {"key": key, "sha256": sha}
+    summary["updated_at"] = now.isoformat(timespec="seconds")
+    summary["latest"] = {
+        k: record[k] for k in ("as_of", "target", "issued_at", "forecasts", "weights")
+    }
 
 
 def data_age(data: pd.DataFrame, now: dt.datetime) -> int:
@@ -92,7 +165,7 @@ def data_age(data: pd.DataFrame, now: dt.datetime) -> int:
 
 
 def handler(event, context):
-    """Lambda entry point."""
+    """Lambda entry point, invoked by EventBridge Scheduler every weekday."""
     import boto3
 
     param = boto3.client("ssm").get_parameter(
