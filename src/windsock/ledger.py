@@ -1,5 +1,9 @@
-"""Append-only, hash-chained forecast log. Each record is stored at log/<as_of>.json."""
+"""Append-only, hash-chained forecast log. Each record is stored at log/<as_of>.json.
 
+Verify a deployed log with: python -m windsock.ledger --bucket <bucket>
+"""
+
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -17,7 +21,7 @@ def sha256(data: bytes) -> str:
 
 
 class LocalStore:
-    """Log storage backed by a directory. Used by tests."""
+    """Same interface as S3Store, backed by a directory. Used by tests."""
 
     def __init__(self, root):
         self.root = Path(root)
@@ -33,9 +37,42 @@ class LocalStore:
     def put(self, key: str, data: bytes) -> None:
         path = self.root / key
         path.parent.mkdir(parents=True, exist_ok=True)
-        # "xb" raises FileExistsError if the file is there
+        # "xb" raises FileExistsError if the file is there, like S3Store.put
         with open(path, "xb") as f:
             f.write(data)
+
+
+class S3Store:
+    def __init__(self, bucket: str):
+        import boto3
+
+        self.bucket = bucket
+        self.s3 = boto3.client("s3")
+
+    def keys(self, prefix: str) -> list[str]:
+        pages = self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix)
+        return sorted(obj["Key"] for page in pages for obj in page.get("Contents", []))
+
+    def get(self, key: str) -> bytes:
+        return self.s3.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+
+    def put(self, key: str, data: bytes) -> None:
+        from botocore.exceptions import ClientError
+
+        # If-None-Match: * makes S3 refuse to replace an existing key.
+        try:
+            self.s3.put_object(
+                Bucket=self.bucket,
+                Key=key,
+                Body=data,
+                ContentType="application/json",
+                IfNoneMatch="*",
+            )
+        except ClientError as err:
+            code = err.response["Error"]["Code"]
+            if code in ("PreconditionFailed", "ConditionalRequestConflict"):
+                raise FileExistsError(key) from err
+            raise
 
 
 def head(store) -> bytes | None:
@@ -69,3 +106,13 @@ def verify(store) -> tuple[int, str]:
             raise ValueError(f"hash chain broken at {key}")
         prev = sha256(data)
     return len(keys), prev
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Verify the forecast log's hash chain.")
+    where = parser.add_mutually_exclusive_group(required=True)
+    where.add_argument("--bucket", help="S3 bucket holding the log")
+    where.add_argument("--dir", help="local directory holding the log")
+    args = parser.parse_args()
+    count, head_sha = verify(S3Store(args.bucket) if args.bucket else LocalStore(args.dir))
+    print(f"OK: {count} records, head {head_sha}")
