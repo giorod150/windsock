@@ -1,5 +1,7 @@
 # Live Volatility Forecasting with Online Model Selection
 
+[![ci](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+
 A serverless AWS pipeline that forecasts next-day S&P 500 volatility every weekday before
 the open. Four standard forecasters each make a forecast, and online model-selection
 methods (Hedge, Fixed-Share and a few controls) learn how to weight them. The forecasts are
