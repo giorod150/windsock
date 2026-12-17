@@ -1,5 +1,5 @@
-# sam build && sam deploy --parameter-overrides AlertEmail=you@example.com
-# The alert email is passed at deploy time so it never lands in the repo.
+# Deploys go through .github/workflows/deploy.yml, which passes the artifact bucket,
+# the image repository (both made by deploy-role.yaml) and the alert email.
 version = 0.1
 
 [default.global.parameters]
@@ -12,6 +12,4 @@ cached = true
 [default.deploy.parameters]
 capabilities = "CAPABILITY_IAM"
 confirm_changeset = true
-resolve_s3 = true
-resolve_image_repos = true
 s3_prefix = "windsock"

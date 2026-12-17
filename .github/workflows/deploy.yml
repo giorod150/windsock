@@ -1,0 +1,55 @@
+name: deploy
+
+# Manual only. The deploy role trusts this repo's main branch and nothing else
+# (see deploy-role.yaml), so running it from another branch fails at the AWS login.
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: us-east-1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
+
+      - uses: aws-actions/setup-sam@v3
+        with:
+          use-installer: true
+          version: 1.174.1
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - run: sam build
+      - name: sam deploy
+        env:
+          ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
+        run: |
+          account=$(aws sts get-caller-identity --query Account --output text)
+          sam deploy \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset \
+            --s3-bucket "windsock-artifacts-$account-$AWS_REGION" \
+            --image-repository "$account.dkr.ecr.$AWS_REGION.amazonaws.com/windsock" \
+            --parameter-overrides "AlertEmail=$ALERT_EMAIL"
+      - name: Dashboard URL
+        run: |
+          aws cloudformation describe-stacks --stack-name windsock \
+            --query "Stacks[0].Outputs[?OutputKey=='DashboardUrl'].OutputValue" --output text
