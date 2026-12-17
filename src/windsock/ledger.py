@@ -59,7 +59,8 @@ class S3Store:
     def put(self, key: str, data: bytes, overwrite: bool = False) -> None:
         from botocore.exceptions import ClientError
 
-        # If-None-Match: * makes S3 refuse to replace an existing key.
+        # If-None-Match: * makes S3 refuse to replace an existing key. The bucket policy in
+        # template.yaml also denies unconditional writes and any deletes under log/.
         condition = {} if overwrite else {"IfNoneMatch": "*"}
         try:
             self.s3.put_object(

@@ -31,6 +31,39 @@ Resources:
             NoncurrentVersionExpiration:
               NoncurrentDays: 30
 
+  DataBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DataBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: LogRecordsAreWriteOnce  # every write under log/ must carry If-None-Match
+            Effect: Deny
+            Principal: "*"
+            Action: s3:PutObject
+            Resource: !Sub ${DataBucket.Arn}/log/*
+            Condition:
+              "Null":
+                s3:if-none-match: "true"
+          - Sid: LogRecordsAreNeverDeleted
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - s3:DeleteObject
+              - s3:DeleteObjectVersion
+            Resource: !Sub ${DataBucket.Arn}/log/*
+          - Sid: TlsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt DataBucket.Arn
+              - !Sub ${DataBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
   UpdateFunction:
     Type: AWS::Serverless::Function
     Properties:
