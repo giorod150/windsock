@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from windsock.learners import FixedShare, Hedge, combine
+from windsock.learners import FixedShare, FollowTheLeader, Hedge, Uniform, combine
 from windsock.losses import qlike
 
 LOSSES = [
@@ -36,6 +36,14 @@ def test_fixed_share_recovers_faster_than_hedge():
         hedge.update(loss)
         fs.update(loss)
     assert fs.weights()[1] > 0.9 > hedge.weights()[1]
+
+
+def test_ftl_and_uniform():
+    ftl = FollowTheLeader(4)
+    for loss in LOSSES:
+        ftl.update(loss)
+    assert ftl.weights().tolist() == [1, 0, 0, 0]  # cumulative losses 2.3, 2.4, 3.5, 4.8
+    np.testing.assert_allclose(Uniform(4).weights(), 0.25)
 
 
 def test_combined_forecast_beats_average_qlike():

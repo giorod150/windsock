@@ -60,3 +60,29 @@ class FixedShare(Learner):
         v = self.w * np.exp(-self.eta * (losses - losses.min()))
         v = v / v.sum()
         self.w = (1 - self.alpha) * v + self.alpha / len(v)
+
+
+class Uniform(Learner):
+    """Control: equal weights forever."""
+
+    def __init__(self, n: int):
+        self.n = n
+
+    def weights(self):
+        return np.full(self.n, 1.0 / self.n)
+
+    def update(self, losses):
+        pass
+
+
+class FollowTheLeader(Learner):
+    """Control: all weight on the forecaster with the lowest cumulative loss so far."""
+
+    def __init__(self, n: int):
+        self.cum_loss = np.zeros(n)
+
+    def weights(self):
+        return np.eye(len(self.cum_loss))[np.argmin(self.cum_loss)]
+
+    def update(self, losses):
+        self.cum_loss = self.cum_loss + losses
