@@ -15,7 +15,10 @@ through the previous trading day only, same as the live pipeline.
 - Best fixed in hindsight is the forecaster with the lowest total loss over the whole sample:
   GARCH(1,1) under QLIKE and GARCH(1,1) under MSE. Picking it takes hindsight, so it
   is only useful as a benchmark.
-- Regimes use VIX at forecast time: calm is `VIX < 20`, elevated is `20 <= VIX < 30`, high is
+- The forecast for day t uses the VIX close from day t-2, in the backtest and the live job
+  alike, because the 08:30 run can't count on FRED having day t-1's VIX yet. Returns are used
+  through day t-1.
+- Regimes use that same VIX close: calm is `VIX < 20`, elevated is `20 <= VIX < 30`, high is
   `VIX >= 30`.
 - Intervals are 95% percentile intervals from a stationary block bootstrap (Politis and Romano)
   with 2,000 resamples. The mean block length is picked by the Politis-White method. A bold
@@ -28,65 +31,65 @@ through the previous trading day only, same as the live pipeline.
 | EWMA (λ = 0.94) | 1.0145 | 29.64 |  |
 | GARCH(1,1) | 0.9736 | 25.64 | best fixed |
 | 21-day rolling | 1.0632 | 31.72 |  |
-| VIX-implied | 0.9754 | 27.70 |  |
-| Hedge | 0.9699 | 27.72 | -0.0038 [-0.0528, +0.0422] |
-| Fixed-Share | 0.9481 | 26.70 | -0.0255 [-0.0634, +0.0047] |
-| Follow-the-leader | 1.0212 | 27.80 | +0.0475 [-0.0141, +0.1046] |
-| Random switching | 0.9899 | 25.59 | +0.0162 [-0.0492, +0.0749] |
-| Uniform average | 0.9492 | 27.60 | -0.0244 [-0.0542, +0.0024] |
+| VIX-implied | 0.9913 | 27.68 |  |
+| Hedge | 0.9773 | 27.81 | +0.0037 [-0.0397, +0.0425] |
+| Fixed-Share | 0.9568 | 25.90 | -0.0168 [-0.0469, +0.0113] |
+| Follow-the-leader | 0.9983 | 28.18 | +0.0246 [-0.0245, +0.0719] |
+| Random switching | 0.9990 | 25.69 | +0.0253 [-0.0337, +0.0781] |
+| Uniform average | 0.9540 | 27.51 | -0.0196 [-0.0487, +0.0054] |
 
 ## Mean QLIKE by VIX regime
 
-| Model | All<br>n = 2,259 | Calm (VIX < 20)<br>n = 1,458 | Elevated (20-30)<br>n = 646 | High (VIX 30+)<br>n = 155 |
+| Model | All<br>n = 2,259 | Calm (VIX < 20)<br>n = 1,459 | Elevated (20-30)<br>n = 645 | High (VIX 30+)<br>n = 155 |
 |---|---:|---:|---:|---:|
-| EWMA (λ = 0.94) | 1.0145 | 0.5232 | 1.6022 | 3.1873 |
-| GARCH(1,1) | 0.9736 | 0.5015 | 1.5722 | 2.9202 |
-| 21-day rolling | 1.0632 | 0.5714 | 1.6618 | 3.1939 |
-| VIX-implied | 0.9754 | 0.5269 | 1.5390 | 2.8449 |
-| Hedge | 0.9699 | 0.5133 | 1.5442 | 2.8705 |
-| Fixed-Share | 0.9481 | 0.4859 | 1.5272 | 2.8824 |
-| Follow-the-leader | 1.0212 | 0.5773 | 1.5738 | 2.8933 |
-| Random switching | 0.9899 | 0.5069 | 1.6138 | 2.9328 |
-| Uniform average | 0.9492 | 0.4759 | 1.5329 | 2.9687 |
-| Best fixed (hindsight) | 0.9736 | 0.5015 | 1.5722 | 2.9202 |
+| EWMA (λ = 0.94) | 1.0145 | 0.5497 | 1.5566 | 3.1340 |
+| GARCH(1,1) | 0.9736 | 0.5192 | 1.5457 | 2.8704 |
+| 21-day rolling | 1.0632 | 0.6056 | 1.5963 | 3.1522 |
+| VIX-implied | 0.9913 | 0.5502 | 1.5525 | 2.8088 |
+| Hedge | 0.9773 | 0.5210 | 1.5483 | 2.8966 |
+| Fixed-Share | 0.9568 | 0.5115 | 1.5090 | 2.8504 |
+| Follow-the-leader | 0.9983 | 0.5375 | 1.5779 | 2.9229 |
+| Random switching | 0.9990 | 0.5330 | 1.5909 | 2.9217 |
+| Uniform average | 0.9540 | 0.5016 | 1.5028 | 2.9286 |
+| Best fixed (hindsight) | 0.9736 | 0.5192 | 1.5457 | 2.8704 |
 
 ## Mean MSE by VIX regime (percent⁴)
 
-| Model | All<br>n = 2,259 | Calm (VIX < 20)<br>n = 1,458 | Elevated (20-30)<br>n = 646 | High (VIX 30+)<br>n = 155 |
+| Model | All<br>n = 2,259 | Calm (VIX < 20)<br>n = 1,459 | Elevated (20-30)<br>n = 645 | High (VIX 30+)<br>n = 155 |
 |---|---:|---:|---:|---:|
-| EWMA (λ = 0.94) | 29.64 | 1.70 | 11.06 | 369.86 |
-| GARCH(1,1) | 25.64 | 1.65 | 10.82 | 313.05 |
-| 21-day rolling | 31.72 | 1.72 | 11.71 | 397.30 |
-| VIX-implied | 27.70 | 1.72 | 10.52 | 343.79 |
-| Hedge | 27.72 | 1.65 | 10.49 | 344.69 |
-| Fixed-Share | 26.70 | 1.60 | 10.27 | 331.29 |
-| Follow-the-leader | 27.80 | 1.72 | 10.63 | 344.71 |
-| Random switching | 25.59 | 1.64 | 11.23 | 310.67 |
-| Uniform average | 27.60 | 1.62 | 10.46 | 343.43 |
-| Best fixed (hindsight) | 25.64 | 1.65 | 10.82 | 313.05 |
+| EWMA (λ = 0.94) | 29.64 | 1.58 | 13.40 | 361.35 |
+| GARCH(1,1) | 25.64 | 1.51 | 13.30 | 304.11 |
+| 21-day rolling | 31.72 | 1.61 | 14.05 | 388.73 |
+| VIX-implied | 27.68 | 1.60 | 13.19 | 333.41 |
+| Hedge | 27.81 | 1.50 | 13.21 | 336.14 |
+| Fixed-Share | 25.90 | 1.48 | 12.85 | 310.01 |
+| Follow-the-leader | 28.18 | 1.52 | 13.37 | 340.85 |
+| Random switching | 25.69 | 1.51 | 13.69 | 303.23 |
+| Uniform average | 27.51 | 1.50 | 12.92 | 333.01 |
+| Best fixed (hindsight) | 25.64 | 1.51 | 13.30 | 304.11 |
 
 ## QLIKE difference vs best fixed forecaster in hindsight
 
 Mean of (method loss - best fixed loss) with a 95% CI. Negative means the method beat
 the best single forecaster picked with hindsight.
 
-| Model | All<br>n = 2,259 | Calm (VIX < 20)<br>n = 1,458 | Elevated (20-30)<br>n = 646 | High (VIX 30+)<br>n = 155 |
+| Model | All<br>n = 2,259 | Calm (VIX < 20)<br>n = 1,459 | Elevated (20-30)<br>n = 645 | High (VIX 30+)<br>n = 155 |
 |---|---:|---:|---:|---:|
-| Hedge | -0.0038 [-0.0528, +0.0422] | +0.0119 [-0.0526, +0.0647] | -0.0280 [-0.1250, +0.0616] | -0.0497 [-0.2507, +0.1540] |
-| Fixed-Share | -0.0255 [-0.0634, +0.0047] | -0.0156 [-0.0694, +0.0246] | **-0.0450 [-0.0873, -0.0040]** | -0.0378 [-0.1308, +0.0613] |
-| Follow-the-leader | +0.0475 [-0.0141, +0.1046] | +0.0758 [-0.0027, +0.1484] | +0.0016 [-0.1034, +0.0932] | -0.0269 [-0.2247, +0.1759] |
-| Random switching | +0.0162 [-0.0492, +0.0749] | +0.0054 [-0.0908, +0.0893] | +0.0416 [-0.0190, +0.1064] | +0.0126 [-0.1210, +0.1909] |
-| Uniform average | -0.0244 [-0.0542, +0.0024] | -0.0256 [-0.0687, +0.0056] | -0.0393 [-0.0882, +0.0067] | +0.0485 [-0.0775, +0.2038] |
+| Hedge | +0.0037 [-0.0397, +0.0425] | +0.0017 [-0.0510, +0.0468] | +0.0026 [-0.0764, +0.0736] | +0.0262 [-0.1526, +0.2290] |
+| Fixed-Share | -0.0168 [-0.0469, +0.0113] | -0.0077 [-0.0499, +0.0292] | -0.0366 [-0.0787, +0.0060] | -0.0200 [-0.0858, +0.0569] |
+| Follow-the-leader | +0.0246 [-0.0245, +0.0719] | +0.0183 [-0.0406, +0.0720] | +0.0323 [-0.0543, +0.1157] | +0.0525 [-0.1360, +0.2523] |
+| Random switching | +0.0253 [-0.0337, +0.0781] | +0.0138 [-0.0709, +0.0871] | +0.0452 [-0.0163, +0.1164] | +0.0513 [-0.0565, +0.1877] |
+| Uniform average | -0.0196 [-0.0487, +0.0054] | -0.0176 [-0.0525, +0.0116] | -0.0428 [-0.0954, +0.0043] | +0.0581 [-0.0599, +0.1960] |
 
 ## MSE difference vs best fixed forecaster in hindsight
 
-| Model | All<br>n = 2,259 | Calm (VIX < 20)<br>n = 1,458 | Elevated (20-30)<br>n = 646 | High (VIX 30+)<br>n = 155 |
+| Model | All<br>n = 2,259 | Calm (VIX < 20)<br>n = 1,459 | Elevated (20-30)<br>n = 645 | High (VIX 30+)<br>n = 155 |
 |---|---:|---:|---:|---:|
-| Hedge | +2.08 [-1.97, +9.33] | +0.00 [-0.06, +0.06] | -0.33 [-1.12, +0.37] | +31.64 [-33.54, +117.74] |
-| Fixed-Share | +1.07 [-1.50, +5.61] | **-0.04 [-0.08, -0.02]** | **-0.55 [-1.13, -0.04]** | +18.24 [-22.72, +74.05] |
-| Follow-the-leader | +2.16 [-1.97, +9.37] | +0.07 [-0.01, +0.15] | -0.19 [-1.04, +0.59] | +31.65 [-35.75, +118.58] |
-| Random switching | -0.05 [-0.34, +0.22] | -0.00 [-0.07, +0.06] | +0.41 [-0.34, +1.11] | -2.38 [-6.64, +0.82] |
-| Uniform average | +1.96 [-0.95, +8.40] | **-0.03 [-0.06, -0.01]** | -0.37 [-0.85, +0.08] | +30.38 [-13.23, +102.12] |
+| Hedge | +2.17 [-1.09, +8.79] | -0.01 [-0.05, +0.04] | -0.09 [-0.68, +0.51] | +32.03 [-20.24, +117.65] |
+| Fixed-Share | +0.26 [-1.08, +2.27] | -0.02 [-0.07, +0.02] | -0.45 [-1.03, +0.21] | +5.89 [-20.68, +32.23] |
+| Follow-the-leader | +2.54 [-0.86, +9.27] | +0.01 [-0.04, +0.06] | +0.07 [-0.58, +0.65] | +36.73 [-13.31, +126.48] |
+| Random switching | +0.05 [-0.14, +0.27] | +0.00 [-0.07, +0.07] | +0.39 [-0.17, +1.37] | -0.89 [-4.37, +0.78] |
+| Uniform average | +1.87 [-0.93, +7.42] | -0.01 [-0.05, +0.03] | -0.37 [-0.94, +0.37] | +28.90 [-16.27, +96.41] |
 
 ## Cumulative regret
 
@@ -106,10 +109,21 @@ The backtest uses η = 0.1, set before it was run. The other rows are for refere
 
 | Learning rate | Hedge | Fixed-Share (α = 0.01) |
 |---|---:|---:|
-| η = 0.03 | 0.9380 | 0.9479 |
-| η = 0.1 | 0.9699 | 0.9481 |
-| η = 0.3 | 0.9942 | 0.9484 |
-| η = 1.0 | 1.0124 | 0.9486 |
+| η = 0.03 | 0.9479 | 0.9550 |
+| η = 0.1 | 0.9773 | 0.9568 |
+| η = 0.3 | 0.9943 | 0.9584 |
+| η = 1.0 | 0.9971 | 0.9625 |
+
+## Methodology note
+
+An earlier version of this backtest gave each forecast the previous day's VIX close, which the
+08:30 job can't count on having. Under that timing, Fixed-Share's QLIKE difference against the
+best fixed forecaster in the elevated (20-30) band was -0.0450 [-0.0873, -0.0040], an interval
+that excluded zero. That result didn't hold once the backtest used the same VIX timing as the live job.
+The same difference is now -0.0366 [-0.0787, +0.0060].
+
+Three MSE intervals also excluded zero under the earlier timing (Fixed-Share in calm and 20-30,
+uniform average in calm), and none of them does now.
 
 ## Caveats
 

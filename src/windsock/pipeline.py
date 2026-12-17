@@ -14,7 +14,7 @@ import pandas as pd
 
 from . import ledger
 from .data import load_market_data
-from .forecasters import FORECASTERS
+from .forecasters import FORECASTERS, VIX_LAG
 from .learners import load_learners, save_learners
 from .losses import mse, qlike
 from .walkforward import WARMUP, history_before, issue, learn, replay
@@ -37,6 +37,7 @@ def make_record(
         "issued_at": now.isoformat(timespec="seconds"),
         "backfill": backfill,
         "forecasts": forecasts,
+        "vix_date": history["vix_date"].iloc[-VIX_LAG].date().isoformat(),
         "weights": {name: dict(zip(FORECASTERS, w.tolist())) for name, w in weights.items()},
         "learner_state": save_learners(learners),
         "scored": scored,
@@ -160,7 +161,7 @@ def finish_summary(summary: dict, record: dict, key: str, sha: str, now: dt.date
     summary["head"] = {"key": key, "sha256": sha}
     summary["updated_at"] = now.isoformat(timespec="seconds")
     summary["latest"] = {
-        k: record[k] for k in ("as_of", "target", "issued_at", "forecasts", "weights")
+        k: record[k] for k in ("as_of", "target", "issued_at", "vix_date", "forecasts", "weights")
     }
 
 

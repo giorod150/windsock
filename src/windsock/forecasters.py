@@ -11,6 +11,7 @@ from arch import arch_model
 LAMBDA = 0.94  # RiskMetrics decay
 WINDOW = 21  # about a month of trading days
 TRADING_DAYS = 252
+VIX_LAG = 2  # use the VIX close from two trading days before the forecast day
 
 
 def ewma(history: pd.DataFrame) -> float:
@@ -33,8 +34,12 @@ def rolling(history: pd.DataFrame) -> float:
 
 
 def vix_implied(history: pd.DataFrame) -> float:
-    """VIX is annualized 30-day implied vol in percent, so VIX^2 / 252 is a daily variance."""
-    return float(history["vix"].iloc[-1] ** 2 / TRADING_DAYS)
+    """VIX is annualized 30-day implied vol in percent, so VIX^2 / 252 is a daily variance.
+
+    The 08:30 job can't count on FRED having the previous day's VIX close yet, so the backtest
+    and the live job both use the close from VIX_LAG trading days before the forecast day.
+    """
+    return float(history["vix"].iloc[-VIX_LAG] ** 2 / TRADING_DAYS)
 
 
 FORECASTERS = {"ewma": ewma, "garch": garch, "rolling21": rolling, "vix": vix_implied}

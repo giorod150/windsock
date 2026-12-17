@@ -17,7 +17,7 @@ def simulate_market(n: int, seed: int = 0) -> pd.DataFrame:
     vix = np.sqrt(h * 252) * 1.15 * np.exp(0.1 * rng.standard_normal(n))
     days = pd.bdate_range("2020-01-02", periods=n)
     close = 3000 * np.exp(np.cumsum(ret) / 100)
-    return pd.DataFrame({"close": close, "ret": ret, "vix": vix}, index=days)
+    return pd.DataFrame({"close": close, "ret": ret, "vix": vix, "vix_date": days}, index=days)
 
 
 @pytest.fixture

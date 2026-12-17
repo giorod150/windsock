@@ -178,6 +178,7 @@ the close is published.</p>
   <dl class="facts">
     <div><dt>Data through</dt><dd>{html.escape(latest["as_of"])}</dd></div>
     <div><dt>Issued</dt><dd>{html.escape(latest["issued_at"].replace("T", " ").replace("+00:00", " UTC"))}</dd></div>
+    <div><dt>VIX close used</dt><dd>{html.escape(latest["vix_date"])}</dd></div>
     <div><dt>Live since</dt><dd>{html.escape(summary["live_since"])}</dd></div>
     <div><dt>Log records</dt><dd>{summary["records"]:,}</dd></div>
   </dl>

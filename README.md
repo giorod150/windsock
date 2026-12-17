@@ -32,8 +32,9 @@ as a single page.
 
 ## Results
 
-Walk-forward backtest over the full FRED history. Each forecast only uses data up to the
-previous trading day. QLIKE is `log(h) + r^2/h` and MSE is `(r^2 - h)^2`, where h is the
+Walk-forward backtest over the full FRED history. Each forecast uses returns up to the
+previous trading day and the VIX close from two trading days back, which is what the 08:30
+job has. QLIKE is `log(h) + r^2/h` and MSE is `(r^2 - h)^2`, where h is the
 variance forecast and r the daily return in percent. Lower is better for both. The
 interval is a 95% stationary block bootstrap CI for the difference in mean QLIKE against
 the best single forecaster, picked in hindsight.
@@ -44,12 +45,12 @@ the best single forecaster, picked in hindsight.
 | EWMA (λ = 0.94) | 1.0145 | 29.64 |  |
 | GARCH(1,1) | 0.9736 | 25.64 | best fixed |
 | 21-day rolling | 1.0632 | 31.72 |  |
-| VIX-implied | 0.9754 | 27.70 |  |
-| Hedge | 0.9699 | 27.72 | -0.0038 [-0.0528, +0.0422] |
-| Fixed-Share | 0.9481 | 26.70 | -0.0255 [-0.0634, +0.0047] |
-| Follow-the-leader | 1.0212 | 27.80 | +0.0475 [-0.0141, +0.1046] |
-| Random switching | 0.9899 | 25.59 | +0.0162 [-0.0492, +0.0749] |
-| Uniform average | 0.9492 | 27.60 | -0.0244 [-0.0542, +0.0024] |
+| VIX-implied | 0.9913 | 27.68 |  |
+| Hedge | 0.9773 | 27.81 | +0.0037 [-0.0397, +0.0425] |
+| Fixed-Share | 0.9568 | 25.90 | -0.0168 [-0.0469, +0.0113] |
+| Follow-the-leader | 0.9983 | 28.18 | +0.0246 [-0.0245, +0.0719] |
+| Random switching | 0.9990 | 25.69 | +0.0253 [-0.0337, +0.0781] |
+| Uniform average | 0.9540 | 27.51 | -0.0196 [-0.0487, +0.0054] |
 
 2,259 forecast days, 2017-12-20 to 2026-12-16. Full tables in [results.md](results.md).
 <!-- results:end -->
@@ -61,7 +62,8 @@ the best single forecaster, picked in hindsight.
 - [data.py](src/windsock/data.py): FRED `SP500` and `VIXCLS`, with daily log returns from
   consecutive closes.
 - [forecasters.py](src/windsock/forecasters.py): EWMA with lambda = 0.94, GARCH(1,1) refit
-  daily with `arch`, a 21-day rolling variance, and VIX-implied variance (`VIX^2 / 252`).
+  daily with `arch`, a 21-day rolling variance, and VIX-implied variance (`VIX^2 / 252`) from the
+  VIX close two trading days before the forecast day.
 - [learners.py](src/windsock/learners.py): Hedge and Fixed-Share with eta = 0.1 and
   alpha = 0.01, both set before running the backtest. Uniform average, follow-the-leader
   and random switching (seed 7) are controls. The best fixed forecaster in hindsight is

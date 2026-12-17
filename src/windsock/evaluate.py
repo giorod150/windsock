@@ -9,7 +9,7 @@ from .learners import Learner, combine
 from .losses import qlike
 from .walkforward import Replay
 
-# regime is set by VIX at forecast time (previous close), so the split uses no future data
+# regime is set by the VIX close the forecasts used (Replay.vix), so the split uses no future data
 REGIMES = {"calm": (0, 20), "elevated": (20, 30), "high": (30, np.inf)}
 
 

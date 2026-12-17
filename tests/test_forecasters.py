@@ -22,9 +22,10 @@ def test_rolling_is_mean_square_of_last_21_days():
     assert rolling(data) == pytest.approx((data["ret"].iloc[-21:] ** 2).mean())
 
 
-def test_vix_20_is_400_over_252():
+def test_vix_20_two_days_back_is_400_over_252():
     data = simulate_market(30)
-    data.loc[data.index[-1], "vix"] = 20.0
+    data.loc[data.index[-2], "vix"] = 20.0
+    data.loc[data.index[-1], "vix"] = 99.0  # the previous day's close isn't used
     assert vix_implied(data) == pytest.approx(400 / TRADING_DAYS)
 
 
@@ -51,3 +52,4 @@ def test_market_frame_log_returns_and_vix_fill():
     assert list(frame.index) == list(days[1:])
     np.testing.assert_allclose(frame["ret"], 100 * np.log([1.01, 99 / 101, 1.0]))
     assert frame["vix"].tolist() == [16.0, 16.0, 17.0]  # day 3 carries day 2's value
+    assert list(frame["vix_date"]) == list(days[[1, 1, 3]])

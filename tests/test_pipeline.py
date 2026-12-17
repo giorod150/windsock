@@ -46,6 +46,12 @@ def test_record_scores_previous_forecast(market, live):
     assert ledger.verify(live)[0] == len(rs) == len(market) - 229
 
 
+def test_record_logs_vix_date(market, live):
+    last = records(live)[-1]
+    as_of = market.index.get_loc(pd.Timestamp(last["as_of"]))
+    assert last["vix_date"] == market.index[as_of - 1].date().isoformat()
+
+
 def test_no_new_data_appends_nothing(market, live):
     assert pipeline.run(live, market, NOW) == []
 
@@ -90,7 +96,14 @@ def test_public_page_shows_only_month_end_losses(live):
     summary = json.loads(live.get(pipeline.SUMMARY_KEY))
     days = summary["days"]
     assert set(days) == {"date", "phase", "forecast", "qlike", "mse", "weights"}
-    assert set(summary["latest"]) == {"as_of", "target", "issued_at", "forecasts", "weights"}
+    assert set(summary["latest"]) == {
+        "as_of",
+        "target",
+        "issued_at",
+        "vix_date",
+        "forecasts",
+        "weights",
+    }
     q = days["qlike"]["hedge"]
     assert q[-1] == round(records(live)[-1]["scored"]["qlike"]["hedge"], 6)
     page = dashboard.render(summary)
