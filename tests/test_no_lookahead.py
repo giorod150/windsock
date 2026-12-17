@@ -1,15 +1,18 @@
 """A forecast for day t may only use data through day t-1.
 
-Overwrite every row from day k on with garbage, rerun the backtest, and check that every
-forecast and learner weight for days up to and including k comes out identical. The last
-test plants an off-by-one leak to show the check catches it.
+Overwrite every row from day k on with garbage, rerun the backtest and the live pipeline, and
+check that every forecast and learner weight for days up to and including k comes out
+identical. The last test plants an off-by-one leak to show the check catches it.
 """
+
+import datetime as dt
+import json
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from windsock import walkforward
+from windsock import ledger, pipeline, walkforward
 from windsock.forecasters import FORECASTERS
 from windsock.walkforward import replay
 
@@ -51,6 +54,26 @@ def test_truncation_changes_nothing(market):
     full = replay(market, WARMUP)
     cut = replay(market.iloc[: k + 1], WARMUP)
     pd.testing.assert_frame_equal(full.forecasts.loc[: market.index[k]], cut.forecasts)
+
+
+def test_live_pipeline_ignores_future_rows(market, tmp_path):
+    now = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
+    k = WARMUP + 40  # first corrupted row
+    logs = {}
+    for name, data in {"clean": market, "dirty": corrupt_from(market, k)}.items():
+        store = ledger.LocalStore(tmp_path / name)
+        pipeline.genesis(store, data.iloc[: WARMUP + 20], now, warmup=WARMUP)
+        for j in range(WARMUP + 21, len(data) + 1):
+            pipeline.run(store, data.iloc[:j], now)
+        logs[name] = [json.loads(store.get(key)) for key in store.keys(ledger.PREFIX)]
+    first_dirty = market.index[k].date().isoformat()
+    checked = 0
+    for clean, dirty in zip(logs["clean"], logs["dirty"]):
+        if clean["as_of"] < first_dirty:  # these records forecast day k or earlier
+            assert clean["forecasts"] == dirty["forecasts"], clean["as_of"]
+            assert clean["weights"] == dirty["weights"], clean["as_of"]
+            checked += 1
+    assert checked == k - WARMUP - 19
 
 
 def test_planted_leak_is_caught(market, monkeypatch):
