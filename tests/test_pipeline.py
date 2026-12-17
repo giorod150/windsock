@@ -55,3 +55,10 @@ def test_catch_up_marks_backfill(market, tmp_path):
     pipeline.genesis(store, market.iloc[:230], NOW, warmup=WARMUP)
     keys = pipeline.run(store, market.iloc[:233], NOW)
     assert [json.loads(store.get(k))["backfill"] for k in keys] == [True, True, False]
+
+
+def test_data_age_in_ny_business_days():
+    friday = pd.DataFrame(index=pd.to_datetime(["2026-12-11"]))
+    monday_morning = dt.datetime(2026, 12, 14, 13, 30, tzinfo=dt.UTC)  # 08:30 in New York
+    assert pipeline.data_age(friday, monday_morning) == 1
+    assert pipeline.data_age(friday, monday_morning + dt.timedelta(days=3)) == 4

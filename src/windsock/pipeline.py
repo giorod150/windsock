@@ -7,6 +7,7 @@ import argparse
 import datetime as dt
 import json
 import os
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -17,6 +18,9 @@ from .forecasters import FORECASTERS
 from .learners import load_learners, save_learners
 from .losses import mse, qlike
 from .walkforward import WARMUP, history_before, issue, learn, replay
+
+MAX_DATA_AGE = 3  # business days. Staler data fails the run
+NEW_YORK = ZoneInfo("America/New_York")
 
 
 def make_record(
@@ -80,6 +84,34 @@ def genesis(store, data: pd.DataFrame, now: dt.datetime, warmup: int = WARMUP) -
     rp = replay(data, warmup)
     record = make_record(data, rp.learners, None, False, now)
     return ledger.append(store, record)[0]
+
+
+def data_age(data: pd.DataFrame, now: dt.datetime) -> int:
+    """Business days between the newest observation and today in New York."""
+    return int(np.busday_count(data.index[-1].date(), now.astimezone(NEW_YORK).date()))
+
+
+def handler(event, context):
+    """Lambda entry point."""
+    import boto3
+
+    param = boto3.client("ssm").get_parameter(
+        Name=os.environ["FRED_KEY_PARAM"], WithDecryption=True
+    )
+    data = load_market_data(param["Parameter"]["Value"])
+    now = dt.datetime.now(dt.UTC)
+    keys = run(ledger.S3Store(os.environ["BUCKET"]), data, now)
+    result = {
+        "appended": keys,
+        "data_through": data.index[-1].date().isoformat(),
+        "data_age_days": data_age(data, now),
+    }
+    print(json.dumps(result))
+    if result["data_age_days"] > MAX_DATA_AGE:
+        raise RuntimeError(
+            f"stale data: newest FRED observation is {result['data_age_days']} business days old"
+        )
+    return result
 
 
 if __name__ == "__main__":
