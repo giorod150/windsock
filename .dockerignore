@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+.aws-sam
+.pytest_cache
+**/__pycache__
+**/*.egg-info
+.env
+.env.*
+local-log
+data
+docs
+tests
+README.md
+results.md

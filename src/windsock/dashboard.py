@@ -1,6 +1,7 @@
 """Function URL Lambda that renders dashboard/summary.json as one HTML page.
 
-Only the stdlib and boto3 (which the Lambda runtime ships), so it can be a small zip function.
+Only the stdlib and boto3 (which the Lambda runtime ships), so it can be a small zip function
+and doesn't need the forecasting container.
 """
 
 import html

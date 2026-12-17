@@ -1,4 +1,4 @@
-# Runtime deps.
+# Runtime deps, installed into the windsock-update container image.
 numpy==2.5.5
 pandas==3.1.2
 scipy==1.18.1
