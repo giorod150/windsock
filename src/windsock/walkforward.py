@@ -12,7 +12,8 @@ WARMUP = 252  # trading days of history before the first forecast
 def history_before(data: pd.DataFrame, t: int) -> pd.DataFrame:
     """Rows before position t, which is everything known when forecasting day t.
 
-    This is the one place the information boundary lives.
+    This is the one place the information boundary lives. tests/test_no_lookahead.py checks
+    that nothing leaks past it.
     """
     return data.iloc[:t]
 
