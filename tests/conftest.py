@@ -4,7 +4,7 @@ import pytest
 
 
 def simulate_market(n: int, seed: int = 0) -> pd.DataFrame:
-    """Columns close, ret and vix. GARCH(1,1) returns, vix is the true vol plus noise."""
+    """Same columns as the FRED frame. GARCH(1,1) returns, vix is the true vol plus noise."""
     rng = np.random.default_rng(seed)
     omega, alpha, beta = 0.03, 0.09, 0.89
     h = np.empty(n)

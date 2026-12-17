@@ -1,6 +1,9 @@
+import numpy as np
+import pandas as pd
 import pytest
 
 from conftest import simulate_market
+from windsock.data import market_frame
 from windsock.forecasters import TRADING_DAYS, WINDOW, ewma, garch, rolling, vix_implied
 
 
@@ -31,3 +34,13 @@ def test_garch_recovers_simulated_process():
     for r in data["ret"]:
         h = omega + alpha * r**2 + beta * h
     assert garch(data) == pytest.approx(h, rel=0.15)
+
+
+def test_market_frame_log_returns_and_vix_fill():
+    days = pd.bdate_range("2024-01-01", periods=4)
+    close = pd.Series([100.0, 101.0, 99.0, 99.0], index=days)
+    vix = pd.Series([15.0, 16.0, 17.0], index=days[[0, 1, 3]])  # no print on day 3
+    frame = market_frame(close, vix)
+    assert list(frame.index) == list(days[1:])
+    np.testing.assert_allclose(frame["ret"], 100 * np.log([1.01, 99 / 101, 1.0]))
+    assert frame["vix"].tolist() == [16.0, 16.0, 17.0]  # day 3 carries day 2's value
