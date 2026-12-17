@@ -44,4 +44,5 @@ python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 pytest
 python -m windsock.report                 # backtest -> results.md, docs/*.png, this README's table
+python -m windsock.pipeline --dir local-log   # run the live job against a local folder
 ```

@@ -1,0 +1,57 @@
+import datetime as dt
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from windsock import ledger, pipeline
+from windsock.walkforward import replay
+
+WARMUP = 200
+NOW = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
+
+
+def records(store):
+    return [json.loads(store.get(key)) for key in store.keys(ledger.PREFIX)]
+
+
+@pytest.fixture
+def live(market, tmp_path):
+    store = ledger.LocalStore(tmp_path)
+    pipeline.genesis(store, market.iloc[:230], NOW, warmup=WARMUP)
+    for j in range(231, len(market) + 1):
+        pipeline.run(store, market.iloc[:j], NOW)
+    return store
+
+
+def test_live_matches_backtest(market, live):
+    rp = replay(market, WARMUP)
+    logged = records(live)[:-1]  # the newest record forecasts a day not in the data yet
+    for r in logged:
+        day = market.index[market.index.get_loc(pd.Timestamp(r["as_of"])) + 1]
+        for model, h in r["forecasts"].items():
+            assert h == pytest.approx(rp.forecasts.loc[day, model], rel=1e-12), (day, model)
+
+
+def test_record_scores_previous_forecast(market, live):
+    rs = records(live)
+    for prev, cur in zip(rs, rs[1:]):
+        assert cur["scored"]["date"] == cur["as_of"]
+        ret = market.loc[cur["as_of"], "ret"]
+        assert cur["scored"]["ret"] == pytest.approx(ret)
+        assert cur["scored"]["qlike"]["garch"] == pytest.approx(
+            np.log(prev["forecasts"]["garch"]) + ret**2 / prev["forecasts"]["garch"]
+        )
+    assert ledger.verify(live)[0] == len(rs) == len(market) - 229
+
+
+def test_no_new_data_appends_nothing(market, live):
+    assert pipeline.run(live, market, NOW) == []
+
+
+def test_catch_up_marks_backfill(market, tmp_path):
+    store = ledger.LocalStore(tmp_path)
+    pipeline.genesis(store, market.iloc[:230], NOW, warmup=WARMUP)
+    keys = pipeline.run(store, market.iloc[:233], NOW)
+    assert [json.loads(store.get(k))["backfill"] for k in keys] == [True, True, False]

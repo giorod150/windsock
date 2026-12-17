@@ -21,7 +21,7 @@ def sha256(data: bytes) -> str:
 
 
 class LocalStore:
-    """Same interface as S3Store, backed by a directory. Used by tests."""
+    """Same interface as S3Store, backed by a directory. Used by tests and local runs."""
 
     def __init__(self, root):
         self.root = Path(root)

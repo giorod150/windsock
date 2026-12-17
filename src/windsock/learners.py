@@ -22,7 +22,8 @@ class Learner:
     """A weight vector over the forecasters.
 
     weights() is read each day before update() sees that day's losses, so day t's weights only
-    depend on losses through t-1. State lives in plain attributes so it round-trips through JSON.
+    depend on losses through t-1. State lives in plain attributes so it round-trips through JSON
+    for the live log.
     """
 
     def weights(self) -> np.ndarray:
@@ -104,7 +105,8 @@ class FollowTheLeader(Learner):
 class RandomSwitch(Learner):
     """Control: each day, with probability p, switch to a uniformly random forecaster.
 
-    Draws are seeded with (seed, step), so runs are reproducible.
+    Draws are seeded with (seed, step), so runs are reproducible and the live job only has to
+    store the step count and the current pick.
     """
 
     def __init__(self, n: int, p: float = SWITCH_PROB, seed: int = SEED):
