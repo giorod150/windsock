@@ -1,4 +1,5 @@
-# sam build && sam deploy
+# sam build && sam deploy --parameter-overrides AlertEmail=you@example.com
+# The alert email is passed at deploy time so it never lands in the repo.
 version = 0.1
 
 [default.global.parameters]

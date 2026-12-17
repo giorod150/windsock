@@ -3,6 +3,10 @@ Transform: AWS::Serverless-2016-10-31
 Description: windsock - live S&P 500 volatility forecasting with online model selection
 
 Parameters:
+  AlertEmail:
+    Type: String
+    AllowedPattern: ".+@.+"
+    Description: Email for the failure and stale-data alarms. Confirm the SNS subscription after the first deploy.
   FredKeyParameter:
     Type: String
     Default: /windsock/fred-api-key
@@ -127,6 +131,55 @@ Resources:
               Resource: !GetAtt DataBucket.Arn
       FunctionUrlConfig:
         AuthType: NONE  # SAM adds the public permissions: InvokeFunctionUrl, and InvokeFunction via the URL only
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: windsock-alerts
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+
+  UpdateFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: windsock-update-failed
+      AlarmDescription: >-
+        windsock-update raised an error, e.g. it couldn't reach FRED, SSM or S3, or the FRED
+        data was more than 3 business days old.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref UpdateFunction
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  UpdateNotRunningAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: windsock-update-not-running
+      AlarmDescription: windsock-update has not run for 4 days in a row, so no new forecasts are being issued.
+      Namespace: AWS/Lambda
+      MetricName: Invocations
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref UpdateFunction
+      Statistic: Sum
+      Period: 86400
+      EvaluationPeriods: 4  # a weekend is 2 quiet days, so 4 in a row means weekdays were missed
+      DatapointsToAlarm: 4
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
 
 Outputs:
   DashboardUrl:

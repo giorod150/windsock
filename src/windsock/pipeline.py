@@ -20,7 +20,7 @@ from .losses import mse, qlike
 from .walkforward import WARMUP, history_before, issue, learn, replay
 
 SUMMARY_KEY = "dashboard/summary.json"
-MAX_DATA_AGE = 3  # business days. Staler data fails the run
+MAX_DATA_AGE = 3  # business days. Staler data fails the run so the CloudWatch alarm fires
 NEW_YORK = ZoneInfo("America/New_York")
 CHARTED_WEIGHTS = ("hedge", "fixed_share")
 
