@@ -10,6 +10,7 @@ from arch import arch_model
 
 LAMBDA = 0.94  # RiskMetrics decay
 WINDOW = 21  # about a month of trading days
+TRADING_DAYS = 252
 
 
 def ewma(history: pd.DataFrame) -> float:
@@ -31,4 +32,9 @@ def rolling(history: pd.DataFrame) -> float:
     return float(np.mean(history["ret"].to_numpy()[-WINDOW:] ** 2))
 
 
-FORECASTERS = {"ewma": ewma, "garch": garch, "rolling21": rolling}
+def vix_implied(history: pd.DataFrame) -> float:
+    """VIX is annualized 30-day implied vol in percent, so VIX^2 / 252 is a daily variance."""
+    return float(history["vix"].iloc[-1] ** 2 / TRADING_DAYS)
+
+
+FORECASTERS = {"ewma": ewma, "garch": garch, "rolling21": rolling, "vix": vix_implied}
