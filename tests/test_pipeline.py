@@ -55,6 +55,23 @@ def test_catch_up_marks_backfill(market, tmp_path):
     pipeline.genesis(store, market.iloc[:230], NOW, warmup=WARMUP)
     keys = pipeline.run(store, market.iloc[:233], NOW)
     assert [json.loads(store.get(k))["backfill"] for k in keys] == [True, True, False]
+    summary = json.loads(store.get(pipeline.SUMMARY_KEY))
+    assert summary["days"]["phase"][-3:] == ["live", "backfill", "backfill"]
+
+
+def test_summary_recovers_from_lost_write(market, tmp_path):
+    store = ledger.LocalStore(tmp_path)
+    pipeline.genesis(store, market.iloc[:230], NOW, warmup=WARMUP)
+    pipeline.run(store, market.iloc[:232], NOW)
+    stale = store.get(pipeline.SUMMARY_KEY)
+    pipeline.run(store, market.iloc[:234], NOW)
+    # pretend the last summary write never landed
+    store.put(pipeline.SUMMARY_KEY, stale, overwrite=True)
+    pipeline.run(store, market.iloc[:235], NOW)
+    summary = json.loads(store.get(pipeline.SUMMARY_KEY))
+    assert summary["days"]["date"][-5:] == [d.date().isoformat() for d in market.index[230:235]]
+    assert summary["records"] == len(records(store)) == 6
+    assert summary["head"]["sha256"] == ledger.verify(store)[1]
 
 
 def test_data_age_in_ny_business_days():
