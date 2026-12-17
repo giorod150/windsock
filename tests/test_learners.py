@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from windsock.learners import Hedge, combine
+from windsock.learners import FixedShare, Hedge, combine
 from windsock.losses import qlike
 
 LOSSES = [
@@ -17,6 +17,25 @@ def test_hedge_is_softmax_of_cumulative_loss():
         hedge.update(loss)
     expected = np.exp(-0.5 * sum(LOSSES))
     np.testing.assert_allclose(hedge.weights(), expected / expected.sum())
+
+
+def test_fixed_share_weight_floor():
+    fs = FixedShare(4, eta=5.0, alpha=0.02)
+    for _ in range(50):
+        fs.update(np.array([0.0, 10.0, 10.0, 10.0]))
+    w = fs.weights()
+    assert w.sum() == pytest.approx(1.0)
+    assert w.min() >= 0.02 / 4 - 1e-12
+    assert np.argmax(w) == 0
+
+
+def test_fixed_share_recovers_faster_than_hedge():
+    hedge = Hedge(2, eta=0.5)
+    fs = FixedShare(2, eta=0.5, alpha=0.05)
+    for loss in [np.array([0.0, 1.0])] * 200 + [np.array([1.0, 0.0])] * 20:
+        hedge.update(loss)
+        fs.update(loss)
+    assert fs.weights()[1] > 0.9 > hedge.weights()[1]
 
 
 def test_combined_forecast_beats_average_qlike():

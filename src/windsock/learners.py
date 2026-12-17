@@ -3,13 +3,15 @@
 import numpy as np
 
 ETA = 0.1  # sqrt(8 ln N / T) = 0.07 for N=4, T~2300, rounded; set before the backtest
+ALPHA = 0.01  # Fixed-Share mixing rate: expect the best forecaster to change every ~100 days
 
 
 def combine(weights: np.ndarray, forecasts: np.ndarray) -> float:
     """Combine in precision space, h = 1 / sum(w_i / h_i).
 
     QLIKE is convex in 1/h, so by Jensen the combined forecast's QLIKE is at most the weighted
-    average of the forecasters' QLIKE. That average is what the Hedge regret bound controls.
+    average of the forecasters' QLIKE. That average is what the Hedge and Fixed-Share regret
+    bounds control.
     """
     return float(1.0 / np.dot(weights, 1.0 / forecasts))
 
@@ -41,3 +43,20 @@ class Hedge(Learner):
 
     def update(self, losses):
         self.cum_loss = self.cum_loss + losses
+
+
+class FixedShare(Learner):
+    """Hedge step, then share out alpha of the mass evenly so a new leader can take over fast."""
+
+    def __init__(self, n: int, eta: float = ETA, alpha: float = ALPHA):
+        self.eta = eta
+        self.alpha = alpha
+        self.w = np.full(n, 1.0 / n)
+
+    def weights(self):
+        return self.w
+
+    def update(self, losses):
+        v = self.w * np.exp(-self.eta * (losses - losses.min()))
+        v = v / v.sum()
+        self.w = (1 - self.alpha) * v + self.alpha / len(v)
