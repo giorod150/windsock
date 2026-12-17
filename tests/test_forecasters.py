@@ -1,7 +1,7 @@
 import pytest
 
 from conftest import simulate_market
-from windsock.forecasters import WINDOW, ewma, rolling
+from windsock.forecasters import WINDOW, ewma, garch, rolling
 
 
 def test_ewma_matches_recursion():
@@ -16,3 +16,12 @@ def test_ewma_matches_recursion():
 def test_rolling_is_mean_square_of_last_21_days():
     data = simulate_market(100)
     assert rolling(data) == pytest.approx((data["ret"].iloc[-21:] ** 2).mean())
+
+
+def test_garch_recovers_simulated_process():
+    data = simulate_market(3000, seed=3)
+    omega, alpha, beta = 0.03, 0.09, 0.89
+    h = omega / (1 - alpha - beta)
+    for r in data["ret"]:
+        h = omega + alpha * r**2 + beta * h
+    assert garch(data) == pytest.approx(h, rel=0.15)
