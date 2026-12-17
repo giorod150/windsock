@@ -4,7 +4,7 @@
 
 Live dashboard: not deployed yet.
 
-A serverless AWS pipeline that forecasts next-day S&P 500 volatility every weekday before
+A serverless AWS pipeline that forecasts next-day S&P 500 volatility every trading day before
 the open. Four standard forecasters each make a forecast, and online model-selection
 methods (Hedge, Fixed-Share and a few controls) learn how to weight them. The forecasts are
 scored once the close is published. Every forecast goes into an append-only log in S3
@@ -24,8 +24,9 @@ flowchart LR
     upd -. "Errors, Invocations" .-> cw["CloudWatch alarms"] --> sns["SNS windsock-alerts"] --> mail(["email"])
 ```
 
-`windsock-update` runs each weekday morning. It reads the newest log record, which holds
-the learners' state, pulls fresh closes and VIX from FRED, scores the pending forecast
+`windsock-update` runs each weekday morning. On an NYSE holiday it exits straight away,
+which still counts as a successful run. Otherwise it reads the newest log record, which
+holds the learners' state, pulls fresh closes and VIX from FRED, scores the pending forecast
 against the realized return and updates the learners. Then it appends a record with the
 forecasts for the next trading day. `windsock-dashboard` renders `dashboard/summary.json`
 as a single page.
@@ -74,6 +75,8 @@ the best single forecaster, picked in hindsight.
   MSE, cumulative regret, VIX regimes and the stationary block bootstrap.
 - [pipeline.py](src/windsock/pipeline.py): the live job. If it missed days it catches up
   one day at a time. The first run (genesis) replays the full history.
+- [nyse.py](src/windsock/nyse.py): the NYSE holiday calendar, used for forecast dates,
+  holiday skips and the stale-data check.
 - [ledger.py](src/windsock/ledger.py): one JSON record per trading day at
   `log/<date>.json`, each holding the SHA-256 of the previous record.
 - [dashboard.py](src/windsock/dashboard.py): an HTML page with no dependencies, served
@@ -135,7 +138,7 @@ the GitHub web UI.
    also the `DashboardUrl` output of the stack.
 5. Confirm the SNS subscription email that arrives after the first deploy.
 
-The first scheduled run (08:30 New York time on the next weekday) writes the genesis
+The first scheduled run (08:30 New York time on the next trading day) writes the genesis
 record. It replays the full history, so it takes 2-3 minutes; later runs take about 15 s.
 
 The role in `deploy-role.yaml` can only be assumed from this repo's `main` branch. It can
@@ -146,11 +149,11 @@ own logs, bucket, FRED key parameter and functions.
 Two alarms send email through the SNS topic:
 
 - `windsock-update-failed`: the job raised an error. Stale FRED data (more than 3
-  business days old) counts as an error.
+  trading days old) counts as an error. Holiday runs end normally.
 - `windsock-update-not-running`: the job hasn't run for 4 days in a row.
 
 Running costs are in or near the AWS free tier: one container run of about 15 s per
-weekday, a few MB in S3, an ECR image of a few hundred MB and two alarms. Expect well
+trading day, a few MB in S3, an ECR image of a few hundred MB and two alarms. Expect well
 under $1 a month. The dashboard URL is public, so heavy traffic would add Lambda requests
 at about $0.20 per million.
 
@@ -162,7 +165,7 @@ bucket and delete the `windsock-github-deploy` stack.
 ## Repository layout
 
 ```
-src/windsock/     package (data, forecasters, learners, walk-forward, evaluation, pipeline, ledger, dashboard)
+src/windsock/     package (data, forecasters, learners, walk-forward, evaluation, pipeline, NYSE calendar, ledger, dashboard)
 tests/            pytest suite, including the no-lookahead test
 template.yaml     AWS SAM template (stack, bucket, functions, schedule, alarms)
 deploy-role.yaml  CloudFormation for the GitHub deploy role, its boundary, artifact bucket and ECR repo

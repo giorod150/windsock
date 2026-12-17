@@ -166,7 +166,7 @@ def render(summary: dict | None) -> str:
     head = summary["head"]
     body = f"""
 <p class="lede">Next-day S&amp;P 500 volatility forecasts from four models, combined with online
-model-selection methods. A new forecast goes out every weekday before the open and is scored once
+model-selection methods. A new forecast goes out every trading day before the open and is scored once
 the close is published.</p>
 
 <section class="hero">

@@ -9,10 +9,9 @@ import json
 import os
 from zoneinfo import ZoneInfo
 
-import numpy as np
 import pandas as pd
 
-from . import ledger
+from . import ledger, nyse
 from .data import load_market_data
 from .forecasters import FORECASTERS, VIX_LAG
 from .learners import load_learners, save_learners
@@ -20,7 +19,7 @@ from .losses import mse, qlike
 from .walkforward import WARMUP, history_before, issue, learn, replay
 
 SUMMARY_KEY = "dashboard/summary.json"
-MAX_DATA_AGE = 3  # business days. Staler data fails the run so the CloudWatch alarm fires
+MAX_DATA_AGE = 3  # trading days. Staler data fails the run so the CloudWatch alarm fires
 NEW_YORK = ZoneInfo("America/New_York")
 CHARTED_WEIGHTS = ("hedge", "fixed_share")
 
@@ -33,7 +32,7 @@ def make_record(
     as_of = history.index[-1].date()
     return {
         "as_of": as_of.isoformat(),
-        "target": str(np.busday_offset(as_of, 1, roll="forward")),
+        "target": nyse.next_trading_day(as_of).isoformat(),
         "issued_at": now.isoformat(timespec="seconds"),
         "backfill": backfill,
         "forecasts": forecasts,
@@ -166,20 +165,23 @@ def finish_summary(summary: dict, record: dict, key: str, sha: str, now: dt.date
 
 
 def data_age(data: pd.DataFrame, now: dt.datetime) -> int:
-    """Business days between the newest observation and today in New York."""
-    return int(np.busday_count(data.index[-1].date(), now.astimezone(NEW_YORK).date()))
+    """Trading days between the newest observation and today in New York."""
+    return nyse.trading_days_between(data.index[-1].date(), now.astimezone(NEW_YORK).date())
 
 
-def handler(event, context):
-    """Lambda entry point, invoked by EventBridge Scheduler every weekday."""
-    import boto3
+def daily_run(store, fetch, now: dt.datetime) -> dict:
+    """One scheduled run. `fetch` returns the market data and is only called on trading days.
 
-    param = boto3.client("ssm").get_parameter(
-        Name=os.environ["FRED_KEY_PARAM"], WithDecryption=True
-    )
-    data = load_market_data(param["Parameter"]["Value"])
-    now = dt.datetime.now(dt.UTC)
-    keys = run(ledger.S3Store(os.environ["BUCKET"]), data, now)
+    On a market holiday there is nothing to score and nothing to forecast, so the run returns
+    without touching the log. It still ends normally and counts as a run for the alarms.
+    """
+    today = now.astimezone(NEW_YORK).date()
+    if not nyse.is_trading_day(today):
+        result = {"skipped": f"{today} is not an NYSE trading day"}
+        print(json.dumps(result))
+        return result
+    data = fetch()
+    keys = run(store, data, now)
     result = {
         "appended": keys,
         "data_through": data.index[-1].date().isoformat(),
@@ -188,9 +190,22 @@ def handler(event, context):
     print(json.dumps(result))
     if result["data_age_days"] > MAX_DATA_AGE:
         raise RuntimeError(
-            f"stale data: newest FRED observation is {result['data_age_days']} business days old"
+            f"stale data: newest FRED observation is {result['data_age_days']} trading days old"
         )
     return result
+
+
+def handler(event, context):
+    """Lambda entry point, invoked by EventBridge Scheduler every weekday."""
+    import boto3
+
+    def fetch():
+        param = boto3.client("ssm").get_parameter(
+            Name=os.environ["FRED_KEY_PARAM"], WithDecryption=True
+        )
+        return load_market_data(param["Parameter"]["Value"])
+
+    return daily_run(ledger.S3Store(os.environ["BUCKET"]), fetch, dt.datetime.now(dt.UTC))
 
 
 if __name__ == "__main__":
