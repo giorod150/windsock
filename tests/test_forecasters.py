@@ -1,0 +1,18 @@
+import pytest
+
+from conftest import simulate_market
+from windsock.forecasters import WINDOW, ewma, rolling
+
+
+def test_ewma_matches_recursion():
+    data = simulate_market(100)
+    r2 = data["ret"].to_numpy() ** 2
+    h = r2[:WINDOW].mean()
+    for x in r2[WINDOW:]:
+        h = 0.94 * h + 0.06 * x
+    assert ewma(data) == pytest.approx(h, rel=1e-12)
+
+
+def test_rolling_is_mean_square_of_last_21_days():
+    data = simulate_market(100)
+    assert rolling(data) == pytest.approx((data["ret"].iloc[-21:] ** 2).mean())
