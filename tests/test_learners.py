@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from windsock.learners import FixedShare, FollowTheLeader, Hedge, Uniform, combine
+from windsock.learners import FixedShare, FollowTheLeader, Hedge, RandomSwitch, Uniform, combine
 from windsock.losses import qlike
 
 LOSSES = [
@@ -44,6 +44,22 @@ def test_ftl_and_uniform():
         ftl.update(loss)
     assert ftl.weights().tolist() == [1, 0, 0, 0]  # cumulative losses 2.3, 2.4, 3.5, 4.8
     np.testing.assert_allclose(Uniform(4).weights(), 0.25)
+
+
+def test_random_switch_seed_and_rate():
+    learners = {
+        "a": RandomSwitch(4, p=0.1, seed=1),
+        "b": RandomSwitch(4, p=0.1, seed=1),
+        "other": RandomSwitch(4, p=0.1, seed=2),
+    }
+    picks = {name: [] for name in learners}
+    for _ in range(2000):
+        for name, learner in learners.items():
+            learner.update(np.zeros(4))
+            picks[name].append(learner.current)
+    assert picks["a"] == picks["b"] != picks["other"]
+    changes = np.mean(np.diff(picks["a"]) != 0)
+    assert 0.05 < changes < 0.1  # a redraw can land on the same forecaster: p * 3/4
 
 
 def test_combined_forecast_beats_average_qlike():

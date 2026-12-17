@@ -4,6 +4,8 @@ import numpy as np
 
 ETA = 0.1  # sqrt(8 ln N / T) = 0.07 for N=4, T~2300, rounded; set before the backtest
 ALPHA = 0.01  # Fixed-Share mixing rate: expect the best forecaster to change every ~100 days
+SWITCH_PROB = 0.05  # RandomSwitch makes a new pick about once a month
+SEED = 7
 
 
 def combine(weights: np.ndarray, forecasts: np.ndarray) -> float:
@@ -86,3 +88,26 @@ class FollowTheLeader(Learner):
 
     def update(self, losses):
         self.cum_loss = self.cum_loss + losses
+
+
+class RandomSwitch(Learner):
+    """Control: each day, with probability p, switch to a uniformly random forecaster.
+
+    Draws are seeded with (seed, step), so runs are reproducible.
+    """
+
+    def __init__(self, n: int, p: float = SWITCH_PROB, seed: int = SEED):
+        self.n = n
+        self.p = p
+        self.seed = seed
+        self.step = 0
+        self.current = int(np.random.default_rng([seed, 0]).integers(n))
+
+    def weights(self):
+        return np.eye(self.n)[self.current]
+
+    def update(self, losses):
+        self.step += 1
+        rng = np.random.default_rng([self.seed, self.step])
+        if rng.random() < self.p:
+            self.current = int(rng.integers(self.n))
