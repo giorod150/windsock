@@ -5,6 +5,8 @@ import pandas as pd
 from arch.bootstrap import optimal_block_length
 
 from .forecasters import FORECASTERS
+from .learners import Learner, combine
+from .losses import qlike
 from .walkforward import Replay
 
 # regime is set by VIX at forecast time (previous close), so the split uses no future data
@@ -85,3 +87,14 @@ def bootstrap_ci(
         lo, hi = np.nanquantile(means, [tail, 1 - tail])
         out[name] = (float(d[mask].mean()), float(lo), float(hi))
     return out
+
+
+def rerun_learner(learner: Learner, rp: Replay) -> pd.Series:
+    """Run `learner` over the replay's forecaster forecasts, for sensitivity checks."""
+    h = rp.forecasts[list(FORECASTERS)].to_numpy()
+    r2 = rp.ret.to_numpy() ** 2
+    out = np.empty(len(h))
+    for t in range(len(h)):
+        out[t] = combine(learner.weights(), h[t])
+        learner.update(qlike(r2[t], h[t]))
+    return pd.Series(out, index=rp.forecasts.index)

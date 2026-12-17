@@ -7,9 +7,11 @@ from windsock.evaluate import (
     daily_losses,
     regime_masks,
     regret,
+    rerun_learner,
     stationary_bootstrap_indices,
 )
 from windsock.forecasters import FORECASTERS
+from windsock.learners import Hedge
 from windsock.losses import qlike
 from windsock.walkforward import replay
 
@@ -53,3 +55,9 @@ def test_regret_vs_best_forecaster_so_far(rp):
 def test_regime_masks_partition_days(rp):
     masks = regime_masks(rp.vix)
     assert (masks["calm"].astype(int) + masks["elevated"] + masks["high"] == 1).all()
+
+
+def test_rerun_learner_matches_replay(rp):
+    np.testing.assert_allclose(
+        rerun_learner(Hedge(len(FORECASTERS)), rp), rp.forecasts["hedge"], rtol=1e-12
+    )
