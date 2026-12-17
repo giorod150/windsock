@@ -24,4 +24,4 @@ jobs:
       - name: Lint the CloudFormation templates
         run: cfn-lint template.yaml deploy-role.yaml
         env:
-          AWS_DEFAULT_REGION: us-east-1
+          AWS_DEFAULT_REGION: us-east-2

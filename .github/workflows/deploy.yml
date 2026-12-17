@@ -17,7 +17,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     env:
-      AWS_REGION: us-east-1
+      AWS_REGION: us-east-2  # sam deploy reads the Region from samconfig.toml, keep them equal
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

@@ -118,8 +118,15 @@ python -m windsock.pipeline --dir local-log   # run the live job against a local
 ## Deploy
 
 Deploys run from GitHub Actions. The workflow signs in to AWS through OIDC, so no AWS keys
-are stored in GitHub. Everything below is done in the AWS console (region us-east-1) and
-the GitHub web UI.
+are stored in GitHub. Everything below is done in the AWS console and the GitHub web UI.
+
+The stack is set up for us-east-2 (US East, Ohio), the Region of the project account it
+runs in. Accounts made with AWS's project-based sign-up live in one Region that AWS picks,
+and can't create resources in other Regions unless advanced features are turned on. The
+console has no Region selector on those accounts, but a few pages can show another Region,
+so check that the console says US East (Ohio) before steps 1 and 2. To deploy somewhere
+else, change `AWS_REGION` in `.github/workflows/deploy.yml` and `region` in
+`samconfig.toml` together, since `sam deploy` takes the Region from `samconfig.toml`.
 
 1. Store the FRED API key. In Systems Manager, open Parameter Store and choose Create
    parameter. Name it `/windsock/fred-api-key`, keep the Standard tier, pick SecureString
@@ -129,7 +136,8 @@ the GitHub web UI.
    upload `deploy-role.yaml` and name the stack `windsock-github-deploy`. If the account
    already has a GitHub OIDC provider (`token.actions.githubusercontent.com` under IAM
    identity providers), set `CreateOidcProvider` to `false`. Tick the box acknowledging
-   named IAM resources and create the stack.
+   named IAM resources and create the stack. Project accounts only allow IAM roles for
+   programmatic access, which is all this role is for: only the workflow assumes it.
 3. In the GitHub repo, go to Settings > Secrets and variables > Actions > Variables and add
    two repository variables: `AWS_DEPLOY_ROLE_ARN` (the `RoleArn` output of the stack from
    step 2) and `ALERT_EMAIL` (where alarm emails go).
@@ -156,6 +164,11 @@ Running costs are in or near the AWS free tier: one container run of about 15 s 
 trading day, a few MB in S3, an ECR image of a few hundred MB and two alarms. Expect well
 under $1 a month. The dashboard URL is public, so heavy traffic would add Lambda requests
 at about $0.20 per million.
+
+On a Free plan account, upgrade to the Paid plan before the Free plan ends (six months
+after sign-up, or sooner if the credits run out). AWS closes Free plan accounts when the
+plan ends, which stops the daily job. If the account has a spend limit, AWS blocks Lambda
+invocations as spending nears it, which stops both the daily job and the dashboard.
 
 To tear down, delete the `windsock` stack in CloudFormation. The data bucket is kept.
 Log records can't be deleted while the bucket policy is in place, so to remove everything,
