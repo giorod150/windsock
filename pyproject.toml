@@ -3,7 +3,7 @@ name = "windsock"
 version = "0.1.0"
 description = "Live volatility forecasting with online model selection"
 requires-python = ">=3.12"
-dependencies = ["numpy", "pandas"]  # pinned in requirements.txt
+dependencies = ["numpy", "pandas", "scipy", "arch"]  # pinned in requirements.txt
 
 [build-system]
 requires = ["setuptools>=69"]
