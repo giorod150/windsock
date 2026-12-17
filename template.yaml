@@ -13,6 +13,11 @@ Parameters:
     AllowedPattern: "^/.+"
     Description: SSM SecureString parameter with the FRED API key. Create it before deploying.
 
+Globals:
+  Function:
+    # Created by deploy-role.yaml. The deploy role can only make roles that carry it.
+    PermissionsBoundary: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/windsock-boundary
+
 Resources:
   DataBucket:
     Type: AWS::S3::Bucket
@@ -102,6 +107,7 @@ Resources:
             ScheduleExpressionTimezone: America/New_York
             RetryPolicy:
               MaximumRetryAttempts: 2
+            PermissionsBoundary: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/windsock-boundary
     Metadata:
       DockerContext: .
       Dockerfile: Dockerfile

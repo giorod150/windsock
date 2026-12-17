@@ -2,12 +2,33 @@
 
 [![ci](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
+Live dashboard: not deployed yet.
+
 A serverless AWS pipeline that forecasts next-day S&P 500 volatility every weekday before
 the open. Four standard forecasters each make a forecast, and online model-selection
 methods (Hedge, Fixed-Share and a few controls) learn how to weight them. The forecasts are
 scored once the close is published. Every forecast goes into an append-only log in S3
 where each record stores the SHA-256 of the one before it, so editing a past record breaks
 the chain.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    sched["EventBridge Scheduler<br/>weekdays 08:30 New York"] --> upd["Lambda container<br/>windsock-update"]
+    ssm[("SSM Parameter Store<br/>/windsock/fred-api-key")] -. FRED key .-> upd
+    fred["FRED API<br/>SP500 + VIXCLS"] --> upd
+    upd -- "score yesterday,<br/>append today's record" --> s3[("S3, versioned<br/>windsock-&lt;account&gt;-&lt;region&gt;<br/>log/ hash-chained records<br/>dashboard/summary.json")]
+    s3 --> dash["Lambda<br/>windsock-dashboard"]
+    dash --> url(("Function URL<br/>public dashboard"))
+    upd -. "Errors, Invocations" .-> cw["CloudWatch alarms"] --> sns["SNS windsock-alerts"] --> mail(["email"])
+```
+
+`windsock-update` runs each weekday morning. It reads the newest log record, which holds
+the learners' state, pulls fresh closes and VIX from FRED, scores the pending forecast
+against the realized return and updates the learners. Then it appends a record with the
+forecasts for the next trading day. `windsock-dashboard` renders `dashboard/summary.json`
+as a single page.
 
 ## Results
 
@@ -35,14 +56,116 @@ the best single forecaster, picked in hindsight.
 
 ![Cumulative regret](docs/regret.png)
 
+## How it works
+
+- [data.py](src/windsock/data.py): FRED `SP500` and `VIXCLS`, with daily log returns from
+  consecutive closes.
+- [forecasters.py](src/windsock/forecasters.py): EWMA with lambda = 0.94, GARCH(1,1) refit
+  daily with `arch`, a 21-day rolling variance, and VIX-implied variance (`VIX^2 / 252`).
+- [learners.py](src/windsock/learners.py): Hedge and Fixed-Share with eta = 0.1 and
+  alpha = 0.01, both set before running the backtest. Uniform average, follow-the-leader
+  and random switching (seed 7) are controls. The best fixed forecaster in hindsight is
+  the benchmark.
+- [walkforward.py](src/windsock/walkforward.py): the issue, score, learn loop. The
+  backtest and the live job both use it.
+- [evaluate.py](src/windsock/evaluate.py) and [report.py](src/windsock/report.py): QLIKE,
+  MSE, cumulative regret, VIX regimes and the stationary block bootstrap.
+- [pipeline.py](src/windsock/pipeline.py): the live job. If it missed days it catches up
+  one day at a time. The first run (genesis) replays the full history.
+- [ledger.py](src/windsock/ledger.py): one JSON record per trading day at
+  `log/<date>.json`, each holding the SHA-256 of the previous record.
+- [dashboard.py](src/windsock/dashboard.py): an HTML page with no dependencies, served
+  from a Function URL.
+
+The learners weight forecasters by QLIKE and combine them in precision space,
+`h = 1 / sum(w_i / h_i)`. QLIKE is convex in 1/h, so the combined forecast's loss is at
+most the weighted average of the forecasters' losses. That average is what the regret
+bounds are about.
+
+[tests/test_no_lookahead.py](tests/test_no_lookahead.py) checks for lookahead. It
+overwrites every row from day *t* on with garbage, then requires every forecast and
+learner weight for days up to *t* to come out identical. It does this for both the
+backtest and the live pipeline. A planted off-by-one leak makes it fail.
+
+Log records are written with S3 conditional puts (`If-None-Match: *`). The bucket policy
+denies unconditional writes and all deletes under `log/`, and the bucket is versioned. If
+a record is edited or removed anyway, the hash chain breaks from that point on. To check
+the chain:
+
+```bash
+python -m windsock.ledger --bucket windsock-<account>-<region>
+```
+
 ## Run locally
 
-Needs Python 3.12.
+Needs Python 3.12. You don't need a FRED key locally. Without `FRED_API_KEY` set, the code
+reads FRED's public CSV download of the same series. The deployed job always uses the API
+key.
 
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest
+pytest                                    # ~10 s
 python -m windsock.report                 # backtest -> results.md, docs/*.png, this README's table
 python -m windsock.pipeline --dir local-log   # run the live job against a local folder
+```
+
+## Deploy
+
+Deploys run from GitHub Actions. The workflow signs in to AWS through OIDC, so no AWS keys
+are stored in GitHub. Everything below is done in the AWS console (region us-east-1) and
+the GitHub web UI.
+
+1. Store the FRED API key. In Systems Manager, open Parameter Store and choose Create
+   parameter. Name it `/windsock/fred-api-key`, keep the Standard tier, pick SecureString
+   with the default `alias/aws/ssm` key, paste the key as the value and create it.
+   CloudFormation can't create SecureStrings, which is why this step is manual.
+2. Create the deploy role. In CloudFormation, choose Create stack with new resources,
+   upload `deploy-role.yaml` and name the stack `windsock-github-deploy`. If the account
+   already has a GitHub OIDC provider (`token.actions.githubusercontent.com` under IAM
+   identity providers), set `CreateOidcProvider` to `false`. Tick the box acknowledging
+   named IAM resources and create the stack.
+3. In the GitHub repo, go to Settings > Secrets and variables > Actions > Variables and add
+   two repository variables: `AWS_DEPLOY_ROLE_ARN` (the `RoleArn` output of the stack from
+   step 2) and `ALERT_EMAIL` (where alarm emails go).
+4. Run the `deploy` workflow from the Actions tab, on `main`. It runs the tests, builds the
+   image and deploys the `windsock` stack. The dashboard URL is printed at the end and is
+   also the `DashboardUrl` output of the stack.
+5. Confirm the SNS subscription email that arrives after the first deploy.
+
+The first scheduled run (08:30 New York time on the next weekday) writes the genesis
+record. It replays the full history, so it takes 2-3 minutes; later runs take about 15 s.
+
+The role in `deploy-role.yaml` can only be assumed from this repo's `main` branch. It can
+manage the `windsock` stack and the resources in it, and nothing else. Roles it creates
+must carry the `windsock-boundary` permissions boundary, which limits them to the job's
+own logs, bucket, FRED key parameter and functions.
+
+Two alarms send email through the SNS topic:
+
+- `windsock-update-failed`: the job raised an error. Stale FRED data (more than 3
+  business days old) counts as an error.
+- `windsock-update-not-running`: the job hasn't run for 4 days in a row.
+
+Running costs are in or near the AWS free tier: one container run of about 15 s per
+weekday, a few MB in S3, an ECR image of a few hundred MB and two alarms. Expect well
+under $1 a month. The dashboard URL is public, so heavy traffic would add Lambda requests
+at about $0.20 per million.
+
+To tear down, delete the `windsock` stack in CloudFormation. The data bucket is kept.
+Log records can't be deleted while the bucket policy is in place, so to remove everything,
+delete the bucket policy first, then empty and delete the bucket. Then empty the artifact
+bucket and delete the `windsock-github-deploy` stack.
+
+## Repository layout
+
+```
+src/windsock/     package (data, forecasters, learners, walk-forward, evaluation, pipeline, ledger, dashboard)
+tests/            pytest suite, including the no-lookahead test
+template.yaml     AWS SAM template (stack, bucket, functions, schedule, alarms)
+deploy-role.yaml  CloudFormation for the GitHub deploy role, its boundary, artifact bucket and ECR repo
+Dockerfile        container image for windsock-update
+results.md        full backtest tables and plots (generated)
+docs/             plots (generated)
+.github/          CI on every push, manual deploy workflow
 ```
