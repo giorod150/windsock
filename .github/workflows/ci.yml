@@ -21,3 +21,7 @@ jobs:
       - run: ruff check
       - run: ruff format --check
       - run: pytest -q
+      - name: Lint the SAM template
+        run: cfn-lint template.yaml
+        env:
+          AWS_DEFAULT_REGION: us-east-1

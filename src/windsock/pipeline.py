@@ -165,7 +165,7 @@ def data_age(data: pd.DataFrame, now: dt.datetime) -> int:
 
 
 def handler(event, context):
-    """Lambda entry point."""
+    """Lambda entry point, invoked by EventBridge Scheduler every weekday."""
     import boto3
 
     param = boto3.client("ssm").get_parameter(
