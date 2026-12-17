@@ -5,6 +5,7 @@ import pytest
 from conftest import simulate_market
 from windsock.data import market_frame
 from windsock.forecasters import TRADING_DAYS, WINDOW, ewma, garch, rolling, vix_implied
+from windsock.losses import mse, qlike
 
 
 def test_ewma_matches_recursion():
@@ -34,6 +35,12 @@ def test_garch_recovers_simulated_process():
     for r in data["ret"]:
         h = omega + alpha * r**2 + beta * h
     assert garch(data) == pytest.approx(h, rel=0.15)
+
+
+def test_losses_minimized_at_realized_square():
+    grid = np.linspace(0.1, 5, 491)
+    assert grid[np.argmin(qlike(2.0, grid))] == pytest.approx(2.0)
+    assert mse(2.0, 2.0) == 0
 
 
 def test_market_frame_log_returns_and_vix_fill():
