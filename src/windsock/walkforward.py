@@ -1,4 +1,4 @@
-"""Walk-forward replay of the issue-then-learn loop, one day at a time."""
+"""Walk-forward replay of the issue-then-learn loop the live job runs once a day."""
 
 from dataclasses import dataclass
 

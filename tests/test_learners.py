@@ -1,7 +1,19 @@
+import json
+
 import numpy as np
 import pytest
 
-from windsock.learners import FixedShare, FollowTheLeader, Hedge, RandomSwitch, Uniform, combine
+from windsock.learners import (
+    FixedShare,
+    FollowTheLeader,
+    Hedge,
+    RandomSwitch,
+    Uniform,
+    combine,
+    load_learners,
+    make_learners,
+    save_learners,
+)
 from windsock.losses import qlike
 
 LOSSES = [
@@ -60,6 +72,18 @@ def test_random_switch_seed_and_rate():
     assert picks["a"] == picks["b"] != picks["other"]
     changes = np.mean(np.diff(picks["a"]) != 0)
     assert 0.05 < changes < 0.1  # a redraw can land on the same forecaster: p * 3/4
+
+
+def test_state_json_roundtrip():
+    learners = make_learners(4)
+    for loss in LOSSES[:2]:
+        for learner in learners.values():
+            learner.update(loss)
+    restored = load_learners(json.loads(json.dumps(save_learners(learners))))
+    for learner in [*learners.values(), *restored.values()]:
+        learner.update(LOSSES[2])
+    for name in learners:
+        np.testing.assert_array_equal(learners[name].weights(), restored[name].weights())
 
 
 def test_combined_forecast_beats_average_qlike():
