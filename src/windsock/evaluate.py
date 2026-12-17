@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+from arch.bootstrap import optimal_block_length
 
 from .forecasters import FORECASTERS
 from .walkforward import Replay
@@ -42,3 +43,45 @@ def regret(losses: pd.DataFrame, models: list[str]) -> pd.DataFrame:
     """Each model's cumulative loss minus the best forecaster's cumulative loss as of that day."""
     cumulative = losses.cumsum()
     return cumulative[models].sub(cumulative[list(FORECASTERS)].min(axis=1), axis=0)
+
+
+def stationary_bootstrap_indices(
+    n: int, mean_block: float, reps: int, rng: np.random.Generator
+) -> np.ndarray:
+    """Politis and Romano (1994) stationary bootstrap.
+
+    Each block starts at a uniform random index and has a geometric length with mean
+    `mean_block`. Blocks wrap around the end of the sample.
+    """
+    t = np.arange(n)
+    starts_block = rng.random((reps, n)) < 1.0 / mean_block
+    starts_block[:, 0] = True
+    # where the current block began
+    block_begin = np.maximum.accumulate(np.where(starts_block, t, 0), axis=1)
+    origin = np.take_along_axis(rng.integers(0, n, size=(reps, n)), block_begin, axis=1)
+    return (origin + t - block_begin) % n
+
+
+def bootstrap_ci(
+    d: np.ndarray,
+    masks: dict[str, np.ndarray],
+    reps: int = 2000,
+    level: float = 0.95,
+    seed: int = 0,
+) -> dict:
+    """(mean, lo, hi) of d in each regime, with percentile CIs from one shared set of resamples.
+
+    Whole-sample paths are resampled and then split by regime, which keeps the serial
+    dependence in d. The mean block length is the Politis-White (2004) automatic choice.
+    """
+    block = max(1.0, float(optimal_block_length(d)["stationary"].iloc[0]))
+    idx = stationary_bootstrap_indices(len(d), block, reps, np.random.default_rng(seed))
+    tail = (1 - level) / 2
+    out = {}
+    for name, mask in masks.items():
+        # a resample can miss a small regime entirely (0/0), and nanquantile skips those
+        with np.errstate(invalid="ignore", divide="ignore"):
+            means = np.where(mask, d, 0.0)[idx].sum(axis=1) / mask[idx].sum(axis=1)
+        lo, hi = np.nanquantile(means, [tail, 1 - tail])
+        out[name] = (float(d[mask].mean()), float(lo), float(hi))
+    return out
