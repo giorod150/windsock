@@ -44,7 +44,9 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: repo:giorod150/windsock:ref:refs/heads/main
+                # GitHub names the owner and repo by ID too, so a recreated repo with the same
+                # name doesn't match.
+                token.actions.githubusercontent.com:sub: repo:giorod150@274633765/windsock@1501216532:ref:refs/heads/main
       Policies:
         - PolicyName: deploy-windsock-stack
           PolicyDocument:
