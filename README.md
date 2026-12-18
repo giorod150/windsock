@@ -138,9 +138,9 @@ else, change `AWS_REGION` in `.github/workflows/deploy.yml` and `region` in
    identity providers), set `CreateOidcProvider` to `false`. Tick the box acknowledging
    named IAM resources and create the stack. Project accounts only allow IAM roles for
    programmatic access, which is all this role is for: only the workflow assumes it.
-3. In the GitHub repo, go to Settings > Secrets and variables > Actions > Variables and add
-   two repository variables: `AWS_DEPLOY_ROLE_ARN` (the `RoleArn` output of the stack from
-   step 2) and `ALERT_EMAIL` (where alarm emails go).
+3. In the GitHub repo, go to Settings > Secrets and variables > Actions. Under Secrets, add
+   a repository secret `AWS_DEPLOY_ROLE_ARN` with the `RoleArn` output of the stack from
+   step 2. Under Variables, add a repository variable `ALERT_EMAIL` (where alarm emails go).
 4. Run the `deploy` workflow from the Actions tab, on `main`. It runs the tests, builds the
    image and deploys the `windsock` stack. The dashboard URL is printed at the end and is
    also the `DashboardUrl` output of the stack.

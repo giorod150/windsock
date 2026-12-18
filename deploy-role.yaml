@@ -333,7 +333,7 @@ Resources:
 
 Outputs:
   RoleArn:
-    Description: Save this as the AWS_DEPLOY_ROLE_ARN variable in the GitHub repo
+    Description: Save this as the AWS_DEPLOY_ROLE_ARN secret in the GitHub repo
     Value: !GetAtt DeployRole.Arn
   ArtifactBucket:
     Value: !Ref ArtifactBucket
