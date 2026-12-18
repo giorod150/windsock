@@ -1,0 +1,30 @@
+name: publish-backtest
+
+# Manual only, and only from main (the deploy role trusts nothing else). Runs windsock-backtest
+# once, which puts the backtest's month-level figures on the dashboard before live testing
+# starts. That function writes dashboard/backtest.json and can't write to the log.
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: us-east-2
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Invoke windsock-backtest
+        run: |
+          # the replay takes a few minutes, longer than the CLI's default read timeout
+          error=$(aws lambda invoke --function-name windsock-backtest --cli-read-timeout 900 \
+            --query FunctionError --output text result.json)
+          cat result.json
+          echo
+          test "$error" = "None"

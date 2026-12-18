@@ -18,7 +18,8 @@ flowchart LR
     sched["EventBridge Scheduler<br/>weekdays 08:30 New York"] --> upd["Lambda container<br/>windsock-update"]
     ssm[("SSM Parameter Store<br/>/windsock/fred-api-key")] -. FRED key .-> upd
     fred["FRED API<br/>SP500 + VIXCLS"] --> upd
-    upd -- "score yesterday,<br/>append today's record" --> s3[("S3, versioned<br/>windsock-&lt;account&gt;-&lt;region&gt;<br/>log/ hash-chained records<br/>dashboard/summary.json")]
+    upd -- "score yesterday,<br/>append today's record" --> s3[("S3, versioned<br/>windsock-&lt;account&gt;-&lt;region&gt;<br/>log/ hash-chained records<br/>dashboard/summary.json<br/>dashboard/backtest.json")]
+    bt["Lambda container<br/>windsock-backtest<br/>run once before go-live"] -- "month-level figures" --> s3
     s3 --> dash["Lambda<br/>windsock-dashboard"]
     dash --> url(("Function URL<br/>public dashboard"))
     upd -. "Errors, Invocations" .-> cw["CloudWatch alarms"] --> sns["SNS windsock-alerts"] --> mail(["email"])
@@ -30,6 +31,13 @@ holds the learners' state, pulls fresh closes and VIX from FRED, scores the pend
 against the realized return and updates the learners. Then it appends a record with the
 forecasts for the next trading day. `windsock-dashboard` renders `dashboard/summary.json`
 as one page with two tabs: the backtest's results, and the live forecasts since go-live.
+
+Before the first live run there is no summary yet. `windsock-backtest` fills the gap: it
+replays the history with the same code and writes only the Backtest tab's month-level
+figures, through the last month end, to `dashboard/backtest.json`, along with the times of
+the next scheduled runs. Until the summary exists the dashboard shows that backtest, and
+the Live tab says when live testing starts. Its role can write that one key and nothing
+else, so it can't touch the log.
 
 ## Results
 
@@ -145,12 +153,18 @@ else, change `AWS_REGION` in `.github/workflows/deploy.yml` and `region` in
    image and deploys the `windsock` stack. The dashboard URL is printed at the end and is
    also the `DashboardUrl` output of the stack.
 5. Confirm the SNS subscription email that arrives after the first deploy.
+6. Run the `publish-backtest` workflow from the Actions tab, on `main`, so the dashboard
+   shows the backtest before the first scheduled run. It takes a few minutes. Running it
+   again in the same month gives the same figures, and once the log has started it does
+   nothing.
 
 The first scheduled run (08:30 New York time on the next trading day) writes the genesis
 record. It replays the full history, so it takes 2-3 minutes; later runs take about 15 s.
 
 The role in `deploy-role.yaml` can only be assumed from this repo's `main` branch. It can
-manage the `windsock` stack and the resources in it, and nothing else. Roles it creates
+manage the `windsock` stack and the resources in it, and invoke `windsock-backtest` for
+the `publish-backtest` workflow, and nothing else. It can't invoke `windsock-update`, the
+function that writes the log. Roles it creates
 must carry the `windsock-boundary` permissions boundary, which limits them to the job's
 own logs, bucket, FRED key parameter and functions.
 
@@ -187,8 +201,8 @@ src/windsock/     package (data, forecasters, learners, walk-forward, evaluation
 tests/            pytest suite, including the no-lookahead test
 template.yaml     AWS SAM template (stack, bucket, functions, schedule, alarms)
 deploy-role.yaml  CloudFormation for the GitHub deploy role, its boundary, artifact bucket and ECR repo
-Dockerfile        container image for windsock-update
+Dockerfile        container image for windsock-update and windsock-backtest
 results.md        full backtest tables and plots (generated)
 docs/             plots (generated)
-.github/          CI on every push, manual deploy workflow
+.github/          CI on every push, manual deploy and publish-backtest workflows
 ```

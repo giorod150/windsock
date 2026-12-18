@@ -356,6 +356,17 @@ def test_run_time_matches_the_schedule():
     assert schedule["ScheduleExpressionTimezone"] == pipeline.NEW_YORK.key
 
 
+def test_backtest_function_cannot_write_the_log():
+    props = template()["BacktestFunction"]["Properties"]
+    statements = [s for policy in props["Policies"] for s in policy["Statement"]]
+    puts = [s["Resource"]["Fn::Sub"] for s in statements if "s3:PutObject" in s["Action"]]
+    assert puts == ["${DataBucket.Arn}/dashboard/backtest.json"]
+    assert not any(
+        "s3:GetObject" in s["Action"] or "Delete" in str(s["Action"]) for s in statements
+    )
+    assert "Events" not in props  # run by hand only
+
+
 def test_data_age_in_ny_trading_days():
     friday = pd.DataFrame(index=pd.to_datetime(["2026-12-11"]))
     monday_morning = dt.datetime(2026, 12, 14, 13, 30, tzinfo=dt.UTC)  # 08:30 in New York

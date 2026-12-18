@@ -231,6 +231,13 @@ Resources:
                 Action: cloudwatch:DescribeAlarms
                 Resource: "*"
 
+              # For the publish-backtest workflow. windsock-backtest can only write
+              # dashboard/backtest.json, and this role still can't invoke windsock-update.
+              - Sid: PublishBacktest
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:windsock-backtest
+
   # Every role the windsock stack creates must carry this boundary (see
   # CreateRolesOnlyWithBoundary), so even a bad template can't hand a function
   # more than the app needs.
