@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from . import ledger, nyse
+from . import dashboard, ledger, nyse
 from .data import load_market_data
 from .forecasters import FORECASTERS, VIX_LAG
 from .learners import load_learners, save_learners
@@ -21,6 +21,7 @@ from .walkforward import WARMUP, history_before, issue, learn, replay
 SUMMARY_KEY = "dashboard/summary.json"
 MAX_DATA_AGE = 3  # trading days. Staler data fails the run so the CloudWatch alarm fires
 NEW_YORK = ZoneInfo("America/New_York")
+RUN_AT = dt.time(8, 30)  # New York time, as in the weekday schedule in template.yaml
 CHARTED_WEIGHTS = ("hedge", "fixed_share")
 
 
@@ -112,9 +113,8 @@ def sync_summary(store, now: dt.datetime) -> None:
     store.put(SUMMARY_KEY, json.dumps(summary).encode(), overwrite=True)
 
 
-def genesis(store, data: pd.DataFrame, now: dt.datetime, warmup: int = WARMUP) -> str:
-    """Replay the full history, then write the first record and the dashboard summary."""
-    rp = replay(data, warmup)
+def backtest_summary(rp) -> dict:
+    """A dashboard summary of every replayed day, before any live record exists."""
     summary = {
         "live_since": None,
         "records": 0,
@@ -125,12 +125,62 @@ def genesis(store, data: pd.DataFrame, now: dt.datetime, warmup: int = WARMUP) -
         weights = {name: rp.weights[name].loc[day].to_dict() for name in CHARTED_WEIGHTS}
         scored = score(forecasts, day, float(rp.ret[day]))
         add_day(summary, day, forecasts, weights, scored, "backtest")
+    return summary
+
+
+def genesis(store, data: pd.DataFrame, now: dt.datetime, warmup: int = WARMUP) -> str:
+    """Replay the full history, then write the first record and the dashboard summary."""
+    rp = replay(data, warmup)
+    summary = backtest_summary(rp)
     record = make_record(data, rp.learners, None, False, now)
     key, sha = ledger.append(store, record)
     summary["live_since"] = record["target"]
     finish_summary(summary, record, key, sha, now)
     store.put(SUMMARY_KEY, json.dumps(summary).encode(), overwrite=True)
     return key
+
+
+def upcoming_runs(now: dt.datetime, n: int = 10) -> list[str]:
+    """Start times of the next n scheduled runs that fall on NYSE trading days.
+
+    The schedule fires every weekday and the job skips holidays, so these are the runs that
+    issue forecasts.
+    """
+    day = now.astimezone(NEW_YORK).date()
+    runs = []
+    while len(runs) < n:
+        at = dt.datetime.combine(day, RUN_AT, NEW_YORK)
+        if at > now and nyse.is_trading_day(day):
+            runs.append(at.isoformat())
+        day += dt.timedelta(days=1)
+    return runs
+
+
+def publish_backtest(store, fetch, now: dt.datetime, warmup: int = WARMUP) -> dict:
+    """Put the backtest on the dashboard before live testing starts.
+
+    Replays the history the way genesis does and writes only the month-level figures the
+    Backtest tab shows, to dashboard/backtest.json. The log is never touched. The figures stop
+    at the last month end, so publishing again later in the month gives the same numbers.
+    """
+    if store.keys(ledger.PREFIX):
+        return {"skipped": "live testing has started, so the dashboard reads the summary"}
+    days = backtest_summary(replay(fetch(), warmup))["days"]
+    ends = dashboard.month_ends(days["date"])
+    if not ends:
+        raise ValueError("the history doesn't reach a month end yet")
+    stop = ends[-1] + 1
+    figures = dashboard.backtest_figures(days, stop, days["date"][stop])
+    figures["runs"] = upcoming_runs(now)
+    figures["published_at"] = now.isoformat(timespec="seconds")
+    store.put(dashboard.BACKTEST_KEY, json.dumps(figures).encode(), overwrite=True)
+    result = {
+        "published": dashboard.BACKTEST_KEY,
+        "through": figures["last"],
+        "first_run": figures["runs"][0],
+    }
+    print(json.dumps(result))
+    return result
 
 
 def add_day(
@@ -195,17 +245,24 @@ def daily_run(store, fetch, now: dt.datetime) -> dict:
     return result
 
 
-def handler(event, context):
-    """Lambda entry point, invoked by EventBridge Scheduler every weekday."""
+def fetch_fred() -> pd.DataFrame:
     import boto3
 
-    def fetch():
-        param = boto3.client("ssm").get_parameter(
-            Name=os.environ["FRED_KEY_PARAM"], WithDecryption=True
-        )
-        return load_market_data(param["Parameter"]["Value"])
+    param = boto3.client("ssm").get_parameter(
+        Name=os.environ["FRED_KEY_PARAM"], WithDecryption=True
+    )
+    return load_market_data(param["Parameter"]["Value"])
 
-    return daily_run(ledger.S3Store(os.environ["BUCKET"]), fetch, dt.datetime.now(dt.UTC))
+
+def handler(event, context):
+    """Lambda entry point, invoked by EventBridge Scheduler every weekday."""
+    return daily_run(ledger.S3Store(os.environ["BUCKET"]), fetch_fred, dt.datetime.now(dt.UTC))
+
+
+def backtest_handler(event, context):
+    """Entry point of windsock-backtest, run by hand. Its role can't write anything under log/."""
+    store = ledger.S3Store(os.environ["BUCKET"])
+    return publish_backtest(store, fetch_fred, dt.datetime.now(dt.UTC))
 
 
 if __name__ == "__main__":

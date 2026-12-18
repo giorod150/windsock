@@ -113,6 +113,37 @@ Resources:
       Dockerfile: Dockerfile
       DockerTag: python3.12
 
+  BacktestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: windsock-backtest
+      Description: Puts the backtest on the dashboard before go-live. Run by the publish-backtest workflow
+      PackageType: Image
+      ImageConfig:
+        Command: ["windsock.pipeline.backtest_handler"]
+      Architectures: [x86_64]
+      MemorySize: 2048
+      Timeout: 900
+      Environment:
+        Variables:
+          BUCKET: !Ref DataBucket
+          FRED_KEY_PARAM: !Ref FredKeyParameter
+      Policies:
+        - Statement:
+            - Effect: Allow  # one key outside log/, so this function can never write to the log
+              Action: s3:PutObject
+              Resource: !Sub ${DataBucket.Arn}/dashboard/backtest.json
+            - Effect: Allow  # to see whether the log has started
+              Action: s3:ListBucket
+              Resource: !GetAtt DataBucket.Arn
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${FredKeyParameter}
+    Metadata:
+      DockerContext: .
+      Dockerfile: Dockerfile
+      DockerTag: python3.12
+
   DashboardFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -196,3 +227,5 @@ Outputs:
     Value: !Ref DataBucket
   UpdateFunctionName:
     Value: !Ref UpdateFunction
+  BacktestFunctionName:
+    Value: !Ref BacktestFunction
