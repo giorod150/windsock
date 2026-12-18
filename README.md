@@ -154,6 +154,11 @@ manage the `windsock` stack and the resources in it, and nothing else. Roles it 
 must carry the `windsock-boundary` permissions boundary, which limits them to the job's
 own logs, bucket, FRED key parameter and functions.
 
+GitHub's OIDC tokens name the repo by owner and repo ID as well as by name, and the trust
+condition in `deploy-role.yaml` matches that. To deploy from a fork, change it to
+`repo:<owner>@<owner id>/<repo>@<repo id>:ref:refs/heads/main`. The prefix is shown by
+`gh api repos/<owner>/<repo>/actions/oidc/customization/sub`.
+
 Two alarms send email through the SNS topic:
 
 - `windsock-update-failed`: the job raised an error. Stale FRED data (more than 3
