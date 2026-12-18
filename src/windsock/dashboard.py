@@ -1,4 +1,4 @@
-"""Function URL Lambda that renders dashboard/summary.json as one HTML page.
+"""Function URL Lambda that renders the dashboard data in S3 as one HTML page.
 
 Only the stdlib and boto3 (which the Lambda runtime ships), so it can be a small zip function
 and doesn't need the forecasting container.
@@ -12,6 +12,7 @@ import os
 
 TITLE = "Live Volatility Forecasting with Online Model Selection"
 SUMMARY_KEY = "dashboard/summary.json"
+BACKTEST_KEY = "dashboard/backtest.json"  # published before go-live, month-level figures only
 FORECASTERS = ["ewma", "garch", "rolling21", "vix"]
 LEARNERS = ["hedge", "fixed_share", "ftl", "random", "uniform"]
 CHARTED = ["hedge", "fixed_share"]
@@ -28,25 +29,37 @@ NAMES = {
 }
 RECENT_DAYS = 504  # ~2 years of trading days, the most the live forecast and weight charts show
 ANNUAL = math.sqrt(252)
+# The first run takes a few minutes to write the summary. Until then the page keeps naming it.
+FIRST_RUN_GRACE = dt.timedelta(hours=1)
 
 
 def handler(event, context):
     import boto3
 
     s3 = boto3.client("s3")
-    try:
-        obj = s3.get_object(Bucket=os.environ["BUCKET"], Key=SUMMARY_KEY)
-        summary = json.loads(obj["Body"].read())
-    except s3.exceptions.NoSuchKey:
-        summary = None
+
+    def get(key):
+        try:
+            return json.loads(s3.get_object(Bucket=os.environ["BUCKET"], Key=key)["Body"].read())
+        except s3.exceptions.NoSuchKey:
+            return None
+
     return {
         "statusCode": 200,
         "headers": {
             "Content-Type": "text/html; charset=utf-8",
             "Cache-Control": "public, max-age=300",
         },
-        "body": render(summary),
+        "body": page(get, dt.datetime.now(dt.UTC)),
     }
+
+
+def page(get, now):
+    """The full page once live testing has started, and the published backtest before that."""
+    summary = get(SUMMARY_KEY)
+    if summary is not None:
+        return render(summary, now=now)
+    return render(None, get(BACKTEST_KEY), now)
 
 
 def mean(values):
@@ -98,16 +111,40 @@ def loss_points(days, ends):
     }
 
 
-def weights_after(days, latest, ends):
+def weights_after(days, latest_weights, ends):
     """Hedge and Fixed-Share weights in percent once each end's losses are in."""
 
     def at(name, f, i):
         series = days["weights"][name][f]
-        return series[i + 1] if i + 1 < len(series) else latest["weights"][name][f]
+        return series[i + 1] if i + 1 < len(series) else latest_weights[name][f]
 
     return {
         name: {f: [round(at(name, f, i) * 100, 1) for i in ends] for f in FORECASTERS}
         for name in CHARTED
+    }
+
+
+def averages(days):
+    return {m: [mean(days["qlike"][m]), mean(days["mse"][m])] for m in FORECASTERS + LEARNERS}
+
+
+def backtest_figures(days, stop, after, latest_weights=None):
+    """Everything the Backtest tab shows, from the first `stop` days, all of it month-level.
+
+    `after` is the date of the next day. If it's in the same month as day stop - 1, the last
+    point covers only part of that month.
+    """
+    part = cut(days, 0, stop)
+    ends = month_ends(part["date"]) + [stop - 1]
+    last = part["date"][-1]
+    return {
+        "first": part["date"][0],
+        "last": last,
+        "days": stop,
+        **loss_points(part, ends),
+        "weights": weights_after(days, latest_weights, ends),
+        "averages": {m: [round(x, 6) for x in v] for m, v in averages(part).items()},
+        "partial": sum(d[:7] == last[:7] for d in part["date"]) if after[:7] == last[:7] else 0,
     }
 
 
@@ -140,8 +177,12 @@ def live_days(live, latest):
     }
 
 
-def averages(days):
-    return {m: (mean(days["qlike"][m]), mean(days["mse"][m])) for m in FORECASTERS + LEARNERS}
+def first_run(runs, now):
+    """The first of the published run times that hasn't finished yet, or None."""
+    for run in runs:
+        if dt.datetime.fromisoformat(run) + FIRST_RUN_GRACE > now:
+            return dt.datetime.fromisoformat(run)
+    return None
 
 
 def fmt(x, digits):
@@ -161,6 +202,16 @@ def long_date(iso):
 def month_name(iso):
     d = dt.date.fromisoformat(iso)
     return f"{d:%B} {d.year}"
+
+
+def run_time(at):
+    hour = at.hour % 12 or 12
+    noon = "a.m." if at.hour < 12 else "p.m."
+    return f"{at:%A}, {long_date(at.date().isoformat())} at {hour}:{at:%M} {noon} New York time"
+
+
+def utc(stamp):
+    return stamp.replace("T", " ").replace("+00:00", " UTC")
 
 
 def key(model):
@@ -193,61 +244,80 @@ def chart(canvas_id, label, tall=False):
     return f'<div class="{size}"><canvas id="{canvas_id}" aria-label="{label}"></canvas></div>'
 
 
-def render(summary: dict | None) -> str:
-    if summary is None:
-        return PAGE.replace("{{title}}", html.escape(TITLE)).replace(
-            "{{body}}", "<p class='note'>No forecasts yet. The first run will fill this page.</p>"
+def backtest_length(fig):
+    years = (dt.date.fromisoformat(fig["last"]) - dt.date.fromisoformat(fig["first"])).days
+    return f"{years / 365.25:.0f} years" if years >= 1.5 * 365.25 else f"{fig['days']:,} days"
+
+
+def backtest_tab(fig, timing):
+    """The Backtest tab. `timing` says when the figures were computed."""
+    first, last, avg = fig["first"], fig["last"], fig["averages"]
+    best_f = min(FORECASTERS, key=lambda m: avg[m][0])
+    best_l = min(LEARNERS, key=lambda m: avg[m][0])
+    best_q = avg[best_f][0]
+    partial = ""
+    if fig["partial"]:
+        partial = (
+            f" The last point is {month_name(last)} up to go-live, so it covers only "
+            f"{fig['partial']} days."
         )
-    days = summary["days"]
-    latest = summary["latest"]
-    live_since = summary["live_since"]
-    start = days["phase"].count("backtest")  # genesis writes the whole backtest first
-    backtest = cut(days, 0, start)
+    return f"""
+<div class="tiles">
+  <div class="tile">
+    <div class="label">Walk-forward backtest</div>
+    <div class="value">{backtest_length(fig)}</div>
+    <div class="sub">{fig["days"]:,} trading days, {first} to {last}</div>
+  </div>
+  <div class="tile">
+    <div class="label">Best single forecaster</div>
+    <div class="value">{html.escape(NAMES[best_f])}</div>
+    <div class="sub">mean QLIKE {best_q:.4f}</div>
+  </div>
+  <div class="tile">
+    <div class="label">Best combining method</div>
+    <div class="value">{html.escape(NAMES[best_l])}</div>
+    <div class="sub">mean QLIKE {avg[best_l][0]:.4f}, {signed(avg[best_l][0] - best_q)} against {html.escape(NAMES[best_f])}</div>
+  </div>
+</div>
+
+<section>
+  <h2>Average loss</h2>
+  <p class="note">Each day's forecast uses only data through the previous close. QLIKE = log h + r²/h
+  and MSE = (r² - h)², with r the daily return in percent and h the variance forecast. Lower is
+  better, and bold marks the lowest in each column. {timing}</p>
+  {loss_table("backtest-losses", avg)}
+</section>
+
+<section>
+  <h2>Cumulative QLIKE against the best single forecaster</h2>
+  <p class="note">Each method's cumulative QLIKE minus the lowest cumulative QLIKE of any single
+  forecaster so far, at each month end. Below zero means the method has beaten every single
+  forecaster.{partial}</p>
+  {chart("bt_regret", "Cumulative QLIKE of each learner against the best forecaster, monthly", tall=True)}
+</section>
+
+<section>
+  <h2>Average QLIKE by month</h2>
+  <p class="note">Each method's mean QLIKE over the trading days of each month.{partial}</p>
+  {chart("bt_monthly", "Average QLIKE of each learner by month")}
+</section>
+
+<section class="pair">
+  <div><h2>Hedge weights</h2><p class="note">At each month end.</p>{chart("bt_w_hedge", "Hedge weights over forecasters, monthly")}</div>
+  <div><h2>Fixed-Share weights</h2><p class="note">At each month end.</p>{chart("bt_w_fixed_share", "Fixed-Share weights over forecasters, monthly")}</div>
+</section>
+"""
+
+
+def live_tab(summary, start):
+    """The Live tab once live testing has started, and the data its charts draw."""
+    days, latest, live_since = summary["days"], summary["latest"], summary["live_since"]
     live = cut(days, start, len(days["date"]))
-
-    # Losses go out as whole-month figures: one chart point per finished month, and the live
-    # averages stop at the last month end. Daily points would give away the daily moves, and
-    # so would a trailing window, since month totals minus the window leave the days it skips.
-    # The backtest's last block is the part of the go-live month before go-live, which the
-    # backtest table already sums.
-    bt_ends = month_ends(backtest["date"]) + [start - 1]
     lv_ends = month_ends(live["date"])
-    lv_through = lv_ends[-1] + 1 if lv_ends else 0
-
-    payload = {
-        "liveSince": live_since,
-        "backtest": {
-            **loss_points(backtest, bt_ends),
-            "weights": weights_after(days, latest, bt_ends),
-        },
-        "live": {**loss_points(live, lv_ends), **live_days(live, latest)},
-        "names": NAMES,
-        "forecasters": FORECASTERS,
-        "learners": LEARNERS,
-    }
-
-    # Backtest tab
-    first, last = backtest["date"][0], backtest["date"][-1]
-    n_bt = len(backtest["date"])
-    years = (dt.date.fromisoformat(last) - dt.date.fromisoformat(first)).days / 365.25
-    length = f"{years:.0f} years" if years >= 1.5 else f"{n_bt:,} days"
-    bt_avg = averages(backtest)
-    best_f = min(FORECASTERS, key=lambda m: bt_avg[m][0])
-    best_l = min(LEARNERS, key=lambda m: bt_avg[m][0])
-    best_q = bt_avg[best_f][0]
-    # go-live splits its month between the two tabs
-    split = last[:7] == live_since[:7]
-    bt_partial = lv_partial = ""
-    if split:
-        k = sum(d[:7] == last[:7] for d in backtest["date"])
-        bt_partial = (
-            f" The last point is {month_name(last)} up to go-live, so it covers only {k} days."
-        )
-
-    # Live tab
     first_month = month_name(live_since)
     hedge_vol = math.sqrt(latest["forecasts"]["hedge"])
     vol_window = "over the last two years" if len(live["date"]) >= RECENT_DAYS else "since go-live"
+    partial = ""
 
     def weight(learner, model):
         return f"{latest['weights'][learner][model] * 100:.0f}%" if model in FORECASTERS else ""
@@ -261,7 +331,7 @@ def render(summary: dict | None) -> str:
         )
 
     if lv_ends:
-        counted = cut(live, 0, lv_through)
+        counted = cut(live, 0, lv_ends[-1] + 1)
         n = len(counted["date"])
         live_note = f"Live: {n:,} {'day' if n == 1 else 'days'} through {counted['date'][-1]}"
         backfilled = counted["phase"].count("backfill")
@@ -271,11 +341,10 @@ def render(summary: dict | None) -> str:
         live_table = (
             f"<p class='note'>{live_note}</p>\n  {loss_table('live-losses', averages(counted))}"
         )
-        if split:
+        # go-live splits its month between the two tabs
+        if start and days["date"][start - 1][:7] == live_since[:7]:
             k = sum(d[:7] == live_since[:7] for d in live["date"])
-            lv_partial = (
-                f" The first point is {first_month} from go-live, so it covers only {k} days."
-            )
+            partial = f" The first point is {first_month} from go-live, so it covers only {k} days."
         lv_regret = chart("lv_regret", "Cumulative QLIKE since go-live against the best forecaster")
         lv_monthly = chart("lv_monthly", "Average QLIKE of each learner by month since go-live")
     else:
@@ -287,73 +356,7 @@ def render(summary: dict | None) -> str:
             f"<p class='empty'>The first point is added once {first_month} is over.</p>"
         )
 
-    head = summary["head"]
-    body = f"""
-<p class="lede">Next-day S&amp;P 500 volatility forecasts from four models, combined with online
-model-selection methods. The backtest replays the years before go-live with the same code the live
-job runs. Live forecasts go out every trading day before the open and are scored once the close is
-published.</p>
-
-<div class="tabs" role="tablist" aria-label="Results">
-  <button class="tab" role="tab" id="tab-backtest" aria-controls="panel-backtest" aria-selected="true" data-tab="backtest">
-    <span class="name">Backtest</span><span class="sub">{length}, {first[:4]} to {last[:4]}</span>
-  </button>
-  <button class="tab" role="tab" id="tab-live" aria-controls="panel-live" aria-selected="false" tabindex="-1" data-tab="live">
-    <span class="name">Live</span><span class="sub">From {long_date(live_since)}</span>
-  </button>
-</div>
-
-<div class="panel" role="tabpanel" id="panel-backtest" aria-labelledby="tab-backtest">
-
-<div class="tiles">
-  <div class="tile">
-    <div class="label">Walk-forward backtest</div>
-    <div class="value">{length}</div>
-    <div class="sub">{n_bt:,} trading days, {first} to {last}</div>
-  </div>
-  <div class="tile">
-    <div class="label">Best single forecaster</div>
-    <div class="value">{html.escape(NAMES[best_f])}</div>
-    <div class="sub">mean QLIKE {best_q:.4f}</div>
-  </div>
-  <div class="tile">
-    <div class="label">Best combining method</div>
-    <div class="value">{html.escape(NAMES[best_l])}</div>
-    <div class="sub">mean QLIKE {bt_avg[best_l][0]:.4f}, {signed(bt_avg[best_l][0] - best_q)} against {html.escape(NAMES[best_f])}</div>
-  </div>
-</div>
-
-<section>
-  <h2>Average loss</h2>
-  <p class="note">Each day's forecast uses only data through the previous close. QLIKE = log h + r²/h
-  and MSE = (r² - h)², with r the daily return in percent and h the variance forecast. Lower is
-  better, and bold marks the lowest in each column. These figures were computed once, at go-live.</p>
-  {loss_table("backtest-losses", bt_avg)}
-</section>
-
-<section>
-  <h2>Cumulative QLIKE against the best single forecaster</h2>
-  <p class="note">Each method's cumulative QLIKE minus the lowest cumulative QLIKE of any single
-  forecaster so far, at each month end. Below zero means the method has beaten every single
-  forecaster.{bt_partial}</p>
-  {chart("bt_regret", "Cumulative QLIKE of each learner against the best forecaster, monthly", tall=True)}
-</section>
-
-<section>
-  <h2>Average QLIKE by month</h2>
-  <p class="note">Each method's mean QLIKE over the trading days of each month.{bt_partial}</p>
-  {chart("bt_monthly", "Average QLIKE of each learner by month")}
-</section>
-
-<section class="pair">
-  <div><h2>Hedge weights</h2><p class="note">At each month end.</p>{chart("bt_w_hedge", "Hedge weights over forecasters, monthly")}</div>
-  <div><h2>Fixed-Share weights</h2><p class="note">At each month end.</p>{chart("bt_w_fixed_share", "Fixed-Share weights over forecasters, monthly")}</div>
-</section>
-
-</div>
-
-<div class="panel" role="tabpanel" id="panel-live" aria-labelledby="tab-live" hidden>
-
+    content = f"""
 <p class="callout">Live testing starts on {long_date(live_since)}. From that day on, each trading
 day's forecast is issued before the open and logged before its close is known.</p>
 
@@ -365,7 +368,7 @@ day's forecast is issued before the open and logged before its close is known.</
   </div>
   <dl class="facts">
     <div><dt>Data through</dt><dd>{html.escape(latest["as_of"])}</dd></div>
-    <div><dt>Issued</dt><dd>{html.escape(latest["issued_at"].replace("T", " ").replace("+00:00", " UTC"))}</dd></div>
+    <div><dt>Issued</dt><dd>{html.escape(utc(latest["issued_at"]))}</dd></div>
     <div><dt>VIX close used</dt><dd>{html.escape(latest["vix_date"])}</dd></div>
     <div><dt>Live since</dt><dd>{html.escape(live_since)}</dd></div>
     <div><dt>Log records</dt><dd>{summary["records"]:,}</dd></div>
@@ -395,14 +398,14 @@ day's forecast is issued before the open and logged before its close is known.</
 <section>
   <h2>Cumulative QLIKE against the best single forecaster since go-live</h2>
   <p class="note">The same measure as the backtest, restarted at go-live, with one point per
-  finished month.{lv_partial}</p>
+  finished month.{partial}</p>
   {lv_regret}
 </section>
 
 <section>
   <h2>Average QLIKE by month since go-live</h2>
   <p class="note">Each method's mean QLIKE over its live trading days in each finished
-  month.{lv_partial}</p>
+  month.{partial}</p>
   {lv_monthly}
 </section>
 
@@ -410,14 +413,91 @@ day's forecast is issued before the open and logged before its close is known.</
   <div><h2>Hedge weights</h2><p class="note">Daily, since go-live.</p>{chart("lv_w_hedge", "Hedge weights over forecasters since go-live")}</div>
   <div><h2>Fixed-Share weights</h2><p class="note">Daily, since go-live.</p>{chart("lv_w_fixed_share", "Fixed-Share weights over forecasters since go-live")}</div>
 </section>
+"""
+    return content, {**loss_points(live, lv_ends), **live_days(live, latest)}
 
+
+def waiting_tab(start):
+    """The Live tab before the first live forecast. `start` is the first run, if known."""
+    if start is None:
+        return """
+<p class="callout">Live testing starts at the next scheduled run.</p>
+<section><p class="empty">The first forecast appears here once that run finishes.</p></section>
+"""
+    return f"""
+<p class="callout">Live testing starts {run_time(start)}. From then on, each trading day's forecast
+is issued before the open and logged before its close is known.</p>
+<section><p class="empty">The first forecast appears here once that run finishes. Live averages
+and charts follow once {month_name(start.date().isoformat())} is over.</p></section>
+"""
+
+
+def render(summary: dict | None, backtest: dict | None = None, now=None) -> str:
+    """The page from the summary once live testing has started, or else from the backtest."""
+    if summary is None and backtest is None:
+        return PAGE.replace("{{title}}", html.escape(TITLE)).replace(
+            "{{body}}", "<p class='note'>No forecasts yet. The first run will fill this page.</p>"
+        )
+    now = now or dt.datetime.now(dt.UTC)
+    if summary is not None:
+        days = summary["days"]
+        live_since = summary["live_since"]
+        start = days["phase"].count("backtest")  # genesis writes the whole backtest first
+        fig = backtest_figures(days, start, live_since, summary["latest"]["weights"])
+        timing = "These figures were computed once, at go-live."
+        live_html, live_data = live_tab(summary, start)
+        live_sub = f"From {long_date(live_since)}"
+        head = summary["head"]
+        footer = f"""The forecast log is append-only and each record stores the SHA-256 of the one
+  before it. Latest record <code>{html.escape(head["key"])}</code>,
+  hash <code title="{html.escape(head["sha256"])}">{html.escape(head["sha256"][:16])}...</code>.
+  Updated {html.escape(utc(summary["updated_at"]))}."""
+    else:
+        live_since = None
+        fig = backtest
+        start = first_run(backtest["runs"], now)
+        timing = (
+            f"They run through {fig['last']}, the last month end, and are computed again at "
+            "go-live."
+        )
+        live_html, live_data = waiting_tab(start), None
+        live_sub = f"Starts {long_date(start.date().isoformat())}" if start else "Not started yet"
+        footer = f"""The forecast log starts with the first live run. Backtest published
+  {html.escape(utc(backtest["published_at"]))}."""
+
+    payload = {
+        "liveSince": live_since,
+        "backtest": {k: fig[k] for k in ("ends", "regret", "monthly", "weights")},
+        "live": live_data,
+        "names": NAMES,
+        "forecasters": FORECASTERS,
+        "learners": LEARNERS,
+    }
+    body = f"""
+<p class="lede">Next-day S&amp;P 500 volatility forecasts from four models, combined with online
+model-selection methods. The backtest replays the years before go-live with the same code the live
+job runs. Live forecasts go out every trading day before the open and are scored once the close is
+published.</p>
+
+<div class="tabs" role="tablist" aria-label="Results">
+  <button class="tab" role="tab" id="tab-backtest" aria-controls="panel-backtest" aria-selected="true" data-tab="backtest">
+    <span class="name">Backtest</span><span class="sub">{backtest_length(fig)}, {fig["first"][:4]} to {fig["last"][:4]}</span>
+  </button>
+  <button class="tab" role="tab" id="tab-live" aria-controls="panel-live" aria-selected="false" tabindex="-1" data-tab="live">
+    <span class="name">Live</span><span class="sub">{live_sub}</span>
+  </button>
+</div>
+
+<div class="panel" role="tabpanel" id="panel-backtest" aria-labelledby="tab-backtest">
+{backtest_tab(fig, timing)}
+</div>
+
+<div class="panel" role="tabpanel" id="panel-live" aria-labelledby="tab-live" hidden>
+{live_html}
 </div>
 
 <footer>
-  The forecast log is append-only and each record stores the SHA-256 of the one before it.
-  Latest record <code>{html.escape(head["key"])}</code>,
-  hash <code title="{html.escape(head["sha256"])}">{html.escape(head["sha256"][:16])}...</code>.
-  Updated {html.escape(summary["updated_at"].replace("T", " ").replace("+00:00", " UTC"))}.
+  {footer}
   Data from FRED (series SP500 and VIXCLS).
 </footer>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
@@ -619,6 +699,7 @@ if (window.Chart) {
 
   BUILD.live = () => {
     const l = DATA.live;
+    if (!l) return;  // live testing hasn't started
     draw('lv_vol', {
       type: 'line',
       data: {

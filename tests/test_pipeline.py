@@ -1,9 +1,12 @@
 import datetime as dt
 import json
+import re
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
+from cfnlint.decode import decode_str
 
 from windsock import dashboard, ledger, nyse, pipeline
 from windsock.walkforward import replay
@@ -214,6 +217,143 @@ def test_dashboard_on_go_live_day(market, tmp_path):
 
 def test_empty_dashboard():
     assert "No forecasts yet" in dashboard.render(None)
+
+
+FRIDAY_EVENING = dt.datetime(2026, 12, 18, 23, 30, tzinfo=dt.UTC)
+
+
+def getter(store):
+    def get(key):
+        try:
+            return json.loads(store.get(key))
+        except FileNotFoundError:
+            return None
+
+    return get
+
+
+def test_backtest_publish_writes_only_month_figures(market, tmp_path):
+    store = ledger.LocalStore(tmp_path)
+    result = pipeline.publish_backtest(store, lambda: market, FRIDAY_EVENING, warmup=WARMUP)
+    written = [p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()]
+    assert written == [dashboard.BACKTEST_KEY]  # and nothing under log/
+    assert result == {
+        "published": dashboard.BACKTEST_KEY,
+        "through": "2020-12-31",
+        "first_run": "2026-12-21T08:30:00-05:00",
+    }
+    fig = json.loads(store.get(dashboard.BACKTEST_KEY))
+    assert set(fig) == {
+        "first",
+        "last",
+        "days",
+        "ends",
+        "regret",
+        "monthly",
+        "weights",
+        "averages",
+        "partial",
+        "runs",
+        "published_at",
+    }
+    # the data runs into January, so the figures stop at December's end
+    assert fig["ends"] == ["2020-10-30", "2020-11-30", "2020-12-31"]
+    assert fig["last"] == "2020-12-31" and fig["partial"] == 0
+    for series in [*fig["regret"].values(), *fig["monthly"].values()]:
+        assert len(series) == len(fig["ends"])
+    for name in dashboard.CHARTED:
+        assert all(len(w) == len(fig["ends"]) for w in fig["weights"][name].values())
+    assert set(fig["averages"]) == set(dashboard.FORECASTERS + dashboard.LEARNERS)
+
+    # genesis replays the same history the same way, so the page shows the same months after it
+    pipeline.genesis(ledger.LocalStore(tmp_path / "live"), market, NOW, warmup=WARMUP)
+    summary = json.loads(ledger.LocalStore(tmp_path / "live").get(pipeline.SUMMARY_KEY))
+    shown = page_data(dashboard.render(summary))["backtest"]
+    n = len(fig["ends"])
+    assert shown["ends"][:n] == fig["ends"]
+    for k in ("regret", "monthly"):
+        assert {m: v[:n] for m, v in shown[k].items()} == fig[k]
+    for name in dashboard.CHARTED:
+        assert {f: w[:n] for f, w in shown["weights"][name].items()} == fig["weights"][name]
+
+
+def test_backtest_publish_is_the_same_all_month(market, tmp_path):
+    # Publishing again later in the month gives the same figures, so comparing two publishes
+    # gives away nothing about the days in between.
+    early, late = ledger.LocalStore(tmp_path / "a"), ledger.LocalStore(tmp_path / "b")
+    jan4 = market.index.get_loc(pd.Timestamp("2021-01-04"))
+    pipeline.publish_backtest(early, lambda: market.iloc[: jan4 + 1], NOW, warmup=WARMUP)
+    pipeline.publish_backtest(late, lambda: market, FRIDAY_EVENING, warmup=WARMUP)
+    a, b = (json.loads(s.get(dashboard.BACKTEST_KEY)) for s in (early, late))
+    for fig in (a, b):
+        del fig["runs"], fig["published_at"]
+    assert a == b
+
+
+def test_backtest_publish_stops_once_live(market, live):
+    def fetch():
+        raise AssertionError("no need to fetch data")
+
+    result = pipeline.publish_backtest(live, fetch, FRIDAY_EVENING, warmup=WARMUP)
+    assert "skipped" in result
+    with pytest.raises(FileNotFoundError):
+        live.get(dashboard.BACKTEST_KEY)
+
+
+def test_page_before_live_testing(market, tmp_path):
+    store = ledger.LocalStore(tmp_path)
+    get = getter(store)
+    assert "No forecasts yet" in dashboard.page(get, FRIDAY_EVENING)
+
+    pipeline.publish_backtest(store, lambda: market, FRIDAY_EVENING, warmup=WARMUP)
+    fig = get(dashboard.BACKTEST_KEY)
+    page = dashboard.page(get, FRIDAY_EVENING)
+    assert "No forecasts yet" not in page
+    assert 'id="panel-backtest" aria-labelledby="tab-backtest">' in page
+    assert 'id="backtest-losses"' in page and 'id="bt_regret"' in page
+    assert "Live testing starts Monday, December 21, 2026 at 8:30 a.m. New York time." in page
+    # month-level figures only, and nothing live
+    data = page_data(page)
+    assert set(data) == {"liveSince", "backtest", "live", "names", "forecasters", "learners"}
+    assert data["live"] is None and data["liveSince"] is None
+    assert data["backtest"] == {k: fig[k] for k in ("ends", "regret", "monthly", "weights")}
+
+    def starts(now):
+        return re.search(r"Live testing starts ([^.]+)\.", dashboard.page(get, now))[1]
+
+    # the first run takes a few minutes to write the summary, so the page keeps naming it
+    monday = dt.datetime(2026, 12, 21, 13, 45, tzinfo=dt.UTC)
+    assert starts(monday).startswith("Monday, December 21, 2026")
+    # an hour later, with still no summary, the next run is the one to wait for
+    assert starts(monday + dt.timedelta(hours=1)).startswith("Tuesday, December 22, 2026")
+
+    # once the log starts, the summary takes over
+    pipeline.genesis(store, market.iloc[:230], NOW, warmup=WARMUP)
+    assert "Live testing starts on November 30, 2020." in dashboard.page(get, FRIDAY_EVENING)
+
+
+def test_first_run_skips_holidays(market, tmp_path):
+    store = ledger.LocalStore(tmp_path)
+    christmas_eve = dt.datetime(2026, 12, 24, 17, 0, tzinfo=dt.UTC)
+    pipeline.publish_backtest(store, lambda: market, christmas_eve, warmup=WARMUP)
+    page = dashboard.page(getter(store), christmas_eve)
+    assert "Live testing starts Monday, December 28, 2026 at 8:30 a.m. New York time." in page
+    early = dt.datetime(2026, 12, 21, 12, 0, tzinfo=dt.UTC)  # 7:00 in New York
+    assert pipeline.upcoming_runs(early, 1) == ["2026-12-21T08:30:00-05:00"]
+
+
+def template():
+    text = (Path(__file__).parents[1] / "template.yaml").read_text()
+    return decode_str(text)[0]["Resources"]
+
+
+def test_run_time_matches_the_schedule():
+    schedule = template()["UpdateFunction"]["Properties"]["Events"]["Weekdays"]["Properties"]
+    minute, hour = re.fullmatch(
+        r"cron\((\d+) (\d+) \? \* MON-FRI \*\)", schedule["ScheduleExpression"]
+    ).groups()
+    assert dt.time(int(hour), int(minute)) == pipeline.RUN_AT
+    assert schedule["ScheduleExpressionTimezone"] == pipeline.NEW_YORK.key
 
 
 def test_data_age_in_ny_trading_days():
