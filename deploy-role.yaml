@@ -314,8 +314,8 @@ Resources:
         ScanOnPush: true
       LifecyclePolicy:
         LifecyclePolicyText: >-
-          {"rules": [{"rulePriority": 1, "description": "keep the 10 newest images",
-          "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 10},
+          {"rules": [{"rulePriority": 1, "description": "keep the 3 newest images",
+          "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 3},
           "action": {"type": "expire"}}]}
       RepositoryPolicyText:
         Version: "2012-10-17"
