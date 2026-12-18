@@ -33,14 +33,20 @@ def fetch_series(series_id: str, api_key: str | None) -> pd.Series:
 
 
 def market_frame(close: pd.Series, vix: pd.Series) -> pd.DataFrame:
-    """One row per S&P 500 trading day: close, ret (log return in percent) and vix."""
+    """One row per S&P 500 trading day: close, ret (log return in percent), vix and vix_date.
+
+    vix_date is the day the VIX close was printed. It is earlier than the row's date when FRED
+    has no VIX for that day and the previous print is carried forward.
+    """
     close = close.sort_index()
+    vix = vix.sort_index()
     frame = pd.DataFrame(
         {
             "close": close,
             "ret": 100 * np.log(close).diff(),
             # a missing VIX print takes the previous day's value, never a later one
-            "vix": vix.sort_index().reindex(close.index).ffill(),
+            "vix": vix.reindex(close.index).ffill(),
+            "vix_date": pd.Series(vix.index, index=vix.index).reindex(close.index).ffill(),
         }
     )
     return frame.dropna()

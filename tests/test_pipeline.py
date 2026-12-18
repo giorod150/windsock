@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from windsock import dashboard, ledger, pipeline
+from windsock import dashboard, ledger, nyse, pipeline
 from windsock.walkforward import replay
 
 WARMUP = 200
@@ -46,6 +46,22 @@ def test_record_scores_previous_forecast(market, live):
     assert ledger.verify(live)[0] == len(rs) == len(market) - 229
 
 
+def test_forecasts_target_the_next_trading_day(live):
+    rs = records(live)
+    for prev, cur in zip(rs, rs[1:]):
+        assert prev["target"] == cur["as_of"]
+    # the live run crosses Christmas and New Year's Day
+    targets = {r["as_of"]: r["target"] for r in rs}
+    assert targets["2020-12-24"] == "2020-12-28"
+    assert targets["2020-12-31"] == "2021-01-04"
+
+
+def test_record_logs_vix_date(market, live):
+    last = records(live)[-1]
+    as_of = market.index.get_loc(pd.Timestamp(last["as_of"]))
+    assert last["vix_date"] == market.index[as_of - 1].date().isoformat()
+
+
 def test_no_new_data_appends_nothing(market, live):
     assert pipeline.run(live, market, NOW) == []
 
@@ -72,6 +88,89 @@ def test_summary_matches_log_and_renders(market, live):
     assert rs[-1]["target"] in page and "</script>" in page
 
 
+def page_data(page):
+    return json.loads(page.split("const DATA = ")[1].split(";</script>")[0])
+
+
+def first_days(summary, n):
+    """The summary as it stood after its first n scored days."""
+
+    def cut(x):
+        return x[:n] if isinstance(x, list) else {k: cut(v) for k, v in x.items()}
+
+    return dict(summary, days=cut(summary["days"]))
+
+
+def test_public_page_shows_only_month_end_losses(live):
+    # the private summary holds per-day losses (never returns), the page only month-end figures
+    summary = json.loads(live.get(pipeline.SUMMARY_KEY))
+    days = summary["days"]
+    assert set(days) == {"date", "phase", "forecast", "qlike", "mse", "weights"}
+    assert set(summary["latest"]) == {
+        "as_of",
+        "target",
+        "issued_at",
+        "vix_date",
+        "forecasts",
+        "weights",
+    }
+    q = days["qlike"]["hedge"]
+    assert q[-1] == round(records(live)[-1]["scored"]["qlike"]["hedge"], 6)
+    page = dashboard.render(summary)
+    data = page_data(page)
+    assert set(data) == {
+        "liveSince",
+        "monthEnds",
+        "regret",
+        "monthly",
+        "recentDates",
+        "vol",
+        "weights",
+        "names",
+        "forecasters",
+        "learners",
+    }
+    # the data stops partway through January, so December is the last month shown
+    assert data["monthEnds"] == ["2020-10-30", "2020-11-30", "2020-12-31"]
+    dec = days["date"].index("2020-12-31")
+    daily = dashboard.regret_series(days)["hedge"]
+    assert data["regret"]["hedge"] == [daily[days["date"].index(d)] for d in data["monthEnds"]]
+    month = [[x for d, x in zip(days["date"], q) if d[:7] == end[:7]] for end in data["monthEnds"]]
+    assert data["monthly"]["hedge"] == [round(sum(v) / len(v), 3) for v in month]
+    n_live = sum(p != "backtest" for p in days["phase"][: dec + 1])
+    assert f"Live: {n_live:,} days through 2020-12-31." in page
+
+    # January's losses stay off the page until the month is over
+    def losses(page):
+        data = page_data(page)
+        table = page.split("<h2>Average loss</h2>")[1].split("</table>")[0]
+        return data["monthEnds"], data["regret"], data["monthly"], table
+
+    assert losses(dashboard.render(first_days(summary, dec + 2))) == losses(page)
+    before_january = page_data(dashboard.render(first_days(summary, dec + 1)))
+    assert before_january["monthEnds"][-1] == "2020-11-30"
+
+    # Every loss figure is built from month totals, so swapping two days' losses within a month
+    # leaves the page as it was. Both days are live, since the live table only covers live days.
+    last = days["date"].index(data["monthEnds"][-1])
+    first = next(
+        i
+        for i, d in enumerate(days["date"])
+        if d[:7] == days["date"][last][:7] and days["phase"][i] == days["phase"][last]
+    )
+    assert days["phase"][last] == "live" and first < last
+    swapped = json.loads(json.dumps(summary))
+    for loss in ("qlike", "mse"):
+        for v in swapped["days"][loss].values():
+            v[first], v[last] = v[last], v[first]
+    assert losses(dashboard.render(swapped)) == losses(page)
+
+    # backfilled days are counted over the same window
+    days["phase"][dec] = days["phase"][dec + 3] = "backfill"
+    note = f"Live: {n_live:,} days through 2020-12-31, 1 of them caught up after a missed run."
+    assert note in dashboard.render(summary)
+
+
 def test_summary_recovers_from_lost_write(market, tmp_path):
     store = ledger.LocalStore(tmp_path)
     pipeline.genesis(store, market.iloc[:230], NOW, warmup=WARMUP)
@@ -91,8 +190,54 @@ def test_empty_dashboard():
     assert "No forecasts yet" in dashboard.render(None)
 
 
-def test_data_age_in_ny_business_days():
+def test_data_age_in_ny_trading_days():
     friday = pd.DataFrame(index=pd.to_datetime(["2026-12-11"]))
     monday_morning = dt.datetime(2026, 12, 14, 13, 30, tzinfo=dt.UTC)  # 08:30 in New York
     assert pipeline.data_age(friday, monday_morning) == 1
     assert pipeline.data_age(friday, monday_morning + dt.timedelta(days=3)) == 4
+    # Thanksgiving doesn't count
+    wednesday = pd.DataFrame(index=pd.to_datetime(["2026-11-25"]))
+    assert pipeline.data_age(wednesday, at_8_30("2026-11-27")) == 1
+    assert pipeline.data_age(wednesday, at_8_30("2026-11-30")) == 2
+
+
+def at_8_30(day):
+    return dt.datetime.combine(dt.date.fromisoformat(day), dt.time(8, 30), pipeline.NEW_YORK)
+
+
+@pytest.fixture
+def thanksgiving(market, tmp_path):
+    """A log whose newest forecast is for Wednesday 2026-11-25, and data through that day."""
+    days = pd.bdate_range(end="2026-11-25", periods=WARMUP + 3, freq="C", holidays=nyse.HOLIDAYS)
+    data = market.iloc[: len(days)].set_axis(days).assign(vix_date=days)
+    store = ledger.LocalStore(tmp_path)
+    pipeline.genesis(store, data.iloc[:-1], NOW, warmup=WARMUP)
+    assert records(store)[-1]["target"] == "2026-11-25"
+    return store, data
+
+
+def test_run_on_a_holiday_is_skipped(thanksgiving):
+    store, _ = thanksgiving
+    before = store.keys(ledger.PREFIX)
+
+    def fetch():
+        raise AssertionError("no data should be fetched on a holiday")
+
+    result = pipeline.daily_run(store, fetch, at_8_30("2026-11-26"))
+    assert result == {"skipped": "2026-11-26 is not an NYSE trading day"}
+    assert store.keys(ledger.PREFIX) == before
+
+
+def test_forecast_from_the_day_before_a_holiday_targets_the_day_after(thanksgiving):
+    store, data = thanksgiving
+    result = pipeline.daily_run(store, lambda: data, at_8_30("2026-11-27"))
+    assert result["data_age_days"] == 1
+    last = records(store)[-1]
+    assert last["scored"]["date"] == last["as_of"] == "2026-11-25"
+    assert last["target"] == "2026-11-27"
+
+
+def test_stale_data_fails_the_run(thanksgiving):
+    store, data = thanksgiving
+    with pytest.raises(RuntimeError, match="4 trading days old"):
+        pipeline.daily_run(store, lambda: data, at_8_30("2026-12-02"))

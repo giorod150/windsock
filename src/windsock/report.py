@@ -263,6 +263,23 @@ def main():
     for name in LEARNER_ORDER:
         d = (q[name] - q["best_fixed"]).to_numpy()
         q_all[name] = bootstrap_ci(d, {"all": masks["all"]})["all"]
+    # rechecks the intervals that excluded zero under the earlier VIX timing, for the note
+    fs = bootstrap_ci((q["fixed_share"] - q["best_fixed"]).to_numpy(), masks)["elevated"]
+    if fs[1] <= 0 <= fs[2]:
+        recheck = (
+            "That result didn't hold once the backtest used the same VIX timing as the live job.\n"
+            f"The same difference is now {ci_cell(*fs, 4)}."
+        )
+    else:
+        recheck = (
+            f"It still excludes zero with the same VIX timing as the live job: {ci_cell(*fs, 4)}."
+        )
+    old_mse = [("fixed_share", "calm"), ("fixed_share", "elevated"), ("uniform", "calm")]
+    still = 0
+    for name, regime in old_mse:
+        _, lo, hi = bootstrap_ci((m[name] - m["best_fixed"]).to_numpy(), masks)[regime]
+        still += lo > 0 or hi < 0
+    mse_now = {0: "none of them does now", 1: "one still does"}.get(still, f"{still} still do")
     headers = regime_headers(masks)
     tables = {}
     for key, frame in {
@@ -274,6 +291,10 @@ def main():
         frame.columns = headers
         tables[key] = markdown_table(frame, "Model")
     headline = markdown_table(headline_table(q, m, q_all), "Model")
+    # every cell of the two difference tables is an interval; bold ones exclude zero
+    intervals = 2 * len(LEARNER_ORDER) * len(masks)
+    excluding = (tables["qd"].count("**") + tables["md"].count("**")) // 2
+    found = {0: "none do", 1: "one does"}.get(excluding, f"{excluding} do")
 
     start, end = rp.forecasts.index[0], rp.forecasts.index[-1]
     best_q = best_fixed_name(q)
@@ -295,7 +316,10 @@ through the previous trading day only, same as the live pipeline.
 - Best fixed in hindsight is the forecaster with the lowest total loss over the whole sample:
   {NAMES[best_q]} under QLIKE and {NAMES[best_m]} under MSE. Picking it takes hindsight, so it
   is only useful as a benchmark.
-- Regimes use VIX at forecast time: calm is `VIX < 20`, elevated is `20 <= VIX < 30`, high is
+- The forecast for day t uses the VIX close from day t-2, in the backtest and the live job
+  alike, because the 08:30 run can't count on FRED having day t-1's VIX yet. Returns are used
+  through day t-1.
+- Regimes use that same VIX close: calm is `VIX < 20`, elevated is `20 <= VIX < 30`, high is
   `VIX >= 30`.
 - Intervals are 95% percentile intervals from a stationary block bootstrap (Politis and Romano)
   with 2,000 resamples. The mean block length is picked by the Politis-White method. A bold
@@ -305,22 +329,33 @@ through the previous trading day only, same as the live pipeline.
 
 {headline}
 
-## Mean QLIKE by VIX regime
+The summary uses all days and is the main comparison.
+
+## Regime comparisons
+
+These tables split the same days into three regimes by the VIX close each forecast used:
+calm, elevated (20-30) and high. They are side-by-side comparisons and none of them is the
+headline. The two difference tables hold {intervals} intervals (five methods, all days plus
+three regimes, two losses). Even if no method differed from the benchmark, about
+{0.05 * intervals:.0f} would exclude zero by chance at the 95% level. Here {found}. A lone bold
+cell in one regime is weak evidence on its own.
+
+### Mean QLIKE by VIX regime
 
 {tables["q"]}
 
-## Mean MSE by VIX regime (percent⁴)
+### Mean MSE by VIX regime (percent⁴)
 
 {tables["m"]}
 
-## QLIKE difference vs best fixed forecaster in hindsight
+### QLIKE difference vs best fixed forecaster in hindsight
 
 Mean of (method loss - best fixed loss) with a 95% CI. Negative means the method beat
 the best single forecaster picked with hindsight.
 
 {tables["qd"]}
 
-## MSE difference vs best fixed forecaster in hindsight
+### MSE difference vs best fixed forecaster in hindsight
 
 {tables["md"]}
 
@@ -341,6 +376,16 @@ the best single forecaster picked with hindsight.
 The backtest uses η = {ETA}, set before it was run. The other rows are for reference.
 
 {markdown_table(sensitivity_table(rp), "Learning rate")}
+
+## Methodology note
+
+An earlier version of this backtest gave each forecast the previous day's VIX close, which the
+08:30 job can't count on having. Under that timing, Fixed-Share's QLIKE difference against the
+best fixed forecaster in the elevated (20-30) band was -0.0450 [-0.0873, -0.0040], an interval
+that excluded zero. {recheck}
+
+Three MSE intervals also excluded zero under the earlier timing (Fixed-Share in calm and 20-30,
+uniform average in calm), and {mse_now}.
 
 ## Caveats
 

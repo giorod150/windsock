@@ -102,7 +102,7 @@ Resources:
           Type: ScheduleV2
           Properties:
             Name: windsock-weekday-update
-            Description: Weekdays 08:30 New York time, an hour before the open
+            Description: Weekdays 08:30 New York time, an hour before the open. The job skips NYSE holidays itself.
             ScheduleExpression: cron(30 8 ? * MON-FRI *)
             ScheduleExpressionTimezone: America/New_York
             RetryPolicy:
@@ -152,7 +152,7 @@ Resources:
       AlarmName: windsock-update-failed
       AlarmDescription: >-
         windsock-update raised an error, e.g. it couldn't reach FRED, SSM or S3, or the FRED
-        data was more than 3 business days old.
+        data was more than 3 trading days old.
       Namespace: AWS/Lambda
       MetricName: Errors
       Dimensions:

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from .forecasters import FORECASTERS
+from .forecasters import FORECASTERS, VIX_LAG
 from .learners import Learner, combine, make_learners
 from .losses import qlike
 
@@ -44,7 +44,8 @@ class Replay:
     forecasts: pd.DataFrame  # variance forecast per model, indexed by target day
     weights: dict[str, pd.DataFrame]  # learner -> weights over forecasters, by target day
     ret: pd.Series  # return on the target day, in percent
-    vix: pd.Series  # VIX known at forecast time (the previous day's close)
+    vix: pd.Series  # the VIX close the forecast used, VIX_LAG trading days before the target
+    vix_date: pd.Series  # the day that VIX close was printed
     learners: dict[str, Learner]  # state after learning the last day
 
 
@@ -66,6 +67,7 @@ def replay(data: pd.DataFrame, warmup: int = WARMUP) -> Replay:
         forecasts=pd.DataFrame(rows, index=days),
         weights=weights,
         ret=data["ret"].iloc[warmup:],
-        vix=data["vix"].shift(1).iloc[warmup:],
+        vix=data["vix"].shift(VIX_LAG).iloc[warmup:],
+        vix_date=data["vix_date"].shift(VIX_LAG).iloc[warmup:],
         learners=learners,
     )

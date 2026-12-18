@@ -13,7 +13,6 @@ import pandas as pd
 import pytest
 
 from windsock import ledger, pipeline, walkforward
-from windsock.forecasters import FORECASTERS
 from windsock.walkforward import replay
 
 WARMUP = 200  # shorter than production so the GARCH refits stay quick
@@ -56,6 +55,19 @@ def test_truncation_changes_nothing(market):
     pd.testing.assert_frame_equal(full.forecasts.loc[: market.index[k]], cut.forecasts)
 
 
+def test_vix_from_the_day_before_is_not_used(market):
+    # the forecast for day k+1 sees returns through day k but VIX only through day k-1
+    k = WARMUP + 25
+    bad = market.copy()
+    bad.iloc[k:, bad.columns.get_loc("vix")] = 99.0
+    clean = replay(market, WARMUP).forecasts
+    dirty = replay(bad, WARMUP).forecasts
+    pd.testing.assert_frame_equal(
+        clean.loc[: market.index[k + 1]], dirty.loc[: market.index[k + 1]]
+    )
+    assert clean.loc[market.index[k + 2], "vix"] != dirty.loc[market.index[k + 2], "vix"]
+
+
 def test_live_pipeline_ignores_future_rows(market, tmp_path):
     now = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
     k = WARMUP + 40  # first corrupted row
@@ -80,4 +92,5 @@ def test_planted_leak_is_caught(market, monkeypatch):
     # off by one: the forecasters also see row t
     monkeypatch.setattr(walkforward, "history_before", lambda data, t: data.iloc[: t + 1])
     moved = moved_through(market, WARMUP + 25)
-    assert set(FORECASTERS) <= set(moved) and "hedge" in moved
+    # VIX is lagged two days, so a one-row leak only reaches the return-based forecasters
+    assert {"ewma", "garch", "rolling21", "hedge"} <= set(moved)
