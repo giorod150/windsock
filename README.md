@@ -29,7 +29,7 @@ which still counts as a successful run. Otherwise it reads the newest log record
 holds the learners' state, pulls fresh closes and VIX from FRED, scores the pending forecast
 against the realized return and updates the learners. Then it appends a record with the
 forecasts for the next trading day. `windsock-dashboard` renders `dashboard/summary.json`
-as a single page.
+as one page with two tabs: the backtest's results, and the live forecasts since go-live.
 
 ## Results
 
