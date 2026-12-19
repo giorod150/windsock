@@ -1,8 +1,8 @@
 # Live Volatility Forecasting with Online Model Selection
 
-[![ci](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+**[Live dashboard →](https://7wn576b5lhjs7rsruim3xwm7jy0nlafj.lambda-url.us-east-2.on.aws/)**
 
-Live dashboard: not deployed yet.
+[![ci](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
 A serverless AWS pipeline that forecasts next-day S&P 500 volatility every trading day before
 the open. Four standard forecasters each make a forecast, and online model-selection
